@@ -51,9 +51,10 @@ TX_CAP = 2**24  # EIP-7825
 MAX_SOURCE_BYTES = 512 * 1024 * 1024
 ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 SEL_BLOCK_BATCH = "blockBatch(address[],bytes32)"
-SEL_SET_STATUS = "setStatus(address,uint8,bytes32)"
-SEL_STATUS_OF = "statusOf(address)"
-ACTIVE, BLOCKED = 0, 2
+SEL_UNBLOCK_SANCTIONS = "unblockSanctions(address,uint24,bytes32)"
+SEL_FLAGS_OF = "flagsOf(address)"
+FLAG_SANCTIONED = 1
+FLAG_BLOCK_MASK = 1 | 2 | 16  # SANCTIONED | CASE_BLOCKED | STATUS_BLOCKED
 
 
 class IngestError(Exception):
@@ -250,15 +251,19 @@ def encode_block_batch(addrs: list[str], evidence: bytes) -> bytes:
     return selector(SEL_BLOCK_BATCH) + body
 
 
-def encode_set_status(addr: str, status: int, evidence: bytes) -> bytes:
-    return selector(SEL_SET_STATUS) + _word(bytes.fromhex(addr[2:])) + _word(bytes([status])) + evidence
+def encode_unblock_sanctions(addr: str, expected_version: int, evidence: bytes) -> bytes:
+    """Delisting calldata. expected_version is the account's statusVersionOf reviewed at signing
+    time; the manifest carries the fail-closed placeholder 0 (see compute()), which the signer
+    must replace with the reviewed current version before signing."""
+    return (selector(SEL_UNBLOCK_SANCTIONS) + _word(bytes.fromhex(addr[2:]))
+            + _word(expected_version.to_bytes(32, "big")) + evidence)
 
 
 # ----------------------------------------------------------------------------- on-chain read (optional)
-def rpc_status(rpc: str, token: str, addrs: list[str]) -> dict[str, int]:
-    """statusOf(addr) for each address via eth_call (read-only)."""
+def rpc_flags(rpc: str, token: str, addrs: list[str]) -> dict[str, int]:
+    """flagsOf(addr) for each address via eth_call (read-only)."""
     out = {}
-    sel = selector(SEL_STATUS_OF).hex()
+    sel = selector(SEL_FLAGS_OF).hex()
     for i, a in enumerate(addrs):
         payload = {
             "jsonrpc": "2.0",
@@ -377,15 +382,21 @@ def compute(
             fast_left -= k
         i += k
     for a in remove:  # permissive: slow tier, one action each, human review required
+        # expectedVersion placeholder 0: compute() must stay a pure function of its inputs so a
+        # second reviewer reproduces the manifest byte-for-byte without chain access. The signer
+        # binds the account's current statusVersionOf at signing time; executing the placeholder
+        # as-is fails closed (StaleVersion), and a version change during the delay invalidates it.
         batches.append(
             {
                 "tier": "slow",
-                "function": SEL_SET_STATUS,
+                "function": SEL_UNBLOCK_SANCTIONS,
                 "addresses": [to_checksum(a)],
-                "calldata": "0x" + encode_set_status(a, ACTIVE, evidence).hex(),
+                "calldata": "0x" + encode_unblock_sanctions(a, 0, evidence).hex(),
                 "estimatedTxGas": None,
                 "evidenceHash": e_hex,
-                "review": "delisted: confirm no lawful order or other case also restrains this address",
+                "review": "delisted: confirm no lawful order or other case also restrains this address; "
+                          "bind expectedVersion to the account's current statusVersionOf at signing time "
+                          "(placeholder 0 fails closed)",
             }
         )
     for b in batches:
@@ -446,7 +457,8 @@ def render_report(core: dict, provenance: list[dict], chain: dict | None) -> str
         L.append(f"| {i} | {b['tier']} | `{b['function']}` | {len(b['addresses'])} | {b['estimatedTxGas'] or 'n/a'} |")
     L.append("\n## Additions\n")
     L += [f"- `{a}`" for a in core["diff"]["add"]] or ["- none"]
-    L.append("\n## Removals (slow tier; check each against open cases before signing)\n")
+    L.append("\n## Removals (slow tier; check each against open cases and bind the current "
+             "statusVersionOf as expectedVersion before signing)\n")
     L += [f"- `{a}`" for a in core["diff"]["remove"]] or ["- none"]
     L.append("\n## Second reviewer\n")
     L.append("Fetch the sources yourself and run `sanctions_ingest.py verify` against this manifest. "
@@ -457,14 +469,20 @@ def render_report(core: dict, provenance: list[dict], chain: dict | None) -> str
 def chain_check(rpc: str, token: str, core: dict, previous: dict | None) -> dict:
     prev = [a.lower() for a in previous["addresses"]] if previous else []
     add = [a.lower() for a in core["diff"]["add"]]
-    st = rpc_status(rpc, token, sorted(set(prev) | set(add)))
+    fl = rpc_flags(rpc, token, sorted(set(prev) | set(add)))
     lines = []
     for a in prev:
-        if st[a] != BLOCKED:
-            lines.append(f"DRIFT: {to_checksum(a)} is in the applied list but its on-chain status is {st[a]}, not BLOCKED")
+        if (fl[a] & FLAG_SANCTIONED) == 0:
+            lines.append(
+                f"DRIFT: {to_checksum(a)} is in the applied list but lacks the on-chain SANCTIONED flag (flags=0x{fl[a]:02x})"
+            )
     for a in add:
-        if st[a] == BLOCKED:
-            lines.append(f"info: {to_checksum(a)} is already BLOCKED on-chain (e.g. by a lawful order)")
+        if (fl[a] & FLAG_SANCTIONED) != 0:
+            lines.append(f"info: {to_checksum(a)} already has the on-chain SANCTIONED flag")
+        elif (fl[a] & FLAG_BLOCK_MASK) != 0:
+            lines.append(
+                f"info: {to_checksum(a)} is already BLOCKED on-chain by another source (e.g. a lawful order; flags=0x{fl[a]:02x})"
+            )
     return {"rpc": rpc, "token": token, "drift": any(l.startswith("DRIFT") for l in lines), "lines": lines}
 
 

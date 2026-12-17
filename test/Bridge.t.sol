@@ -67,8 +67,10 @@ contract Bridge is Test {
         cx = _deploy(X);
         cy = _deploy(Y);
         // allow-list each chain's adapter: raising a limit is a slow-tier action
-        _slow(cx, abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cx.bridge), LIMIT, LIMIT, EV)));
-        _slow(cy, abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cy.bridge), LIMIT, LIMIT, EV)));
+        _slow(cx, abi.encodeCall(BridgedEnforcedToken.setLimits,
+            (address(cx.bridge), LIMIT, LIMIT, cx.t.bridgeVersionOf(address(cx.bridge)), EV)));
+        _slow(cy, abi.encodeCall(BridgedEnforcedToken.setLimits,
+            (address(cy.bridge), LIMIT, LIMIT, cy.t.bridgeVersionOf(address(cy.bridge)), EV)));
         vm.warp(block.timestamp + 1 days); // limits fully available
         _on(cx);
         cx.t.mint(alice, 5_000_000e6);
@@ -131,7 +133,9 @@ contract Bridge is Test {
     }
 
     function _status(address who, uint8 s) internal pure returns (bytes memory) {
-        return abi.encodeCall(EnforcedToken.setStatus, (who, s, EV));
+        // all executed setStatus actions here are restrictive (version ignored); the one permissive
+        // calldata (unblock) is only queued, never executed, and is not chain-specific
+        return abi.encodeCall(EnforcedToken.setStatus, (who, s, 0, EV));
     }
 
     /// alice bridges `amt` from `src` to `dst`; the relayer delivers it.
@@ -219,7 +223,7 @@ contract Bridge is Test {
     function test_setLimitsOnlyByAuthority() public {
         _on(cx);
         vm.expectRevert(EnforcedToken.NotAuthority.selector);
-        cx.t.setLimits(bob, 1, 1, EV);
+        cx.t.setLimits(bob, 1, 1, 0, EV);
     }
 
     // ================================================================== ERC-7281 rate limits
@@ -244,7 +248,7 @@ contract Bridge is Test {
     }
 
     function test_compromisedBridgeShutFastReopenedSlow() public {
-        bytes memory shut = abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cy.bridge), 0, 0, EV));
+        bytes memory shut = abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cy.bridge), 0, 0, 0, EV));
         _fast(cy, shut); // restrictive: no delay
         _on(cy);
         assertEq(cy.t.mintingMaxLimitOf(address(cy.bridge)), 0);
@@ -252,7 +256,8 @@ contract Bridge is Test {
         vm.expectRevert(EnforcedToken.NotMinter.selector);
         cy.bridge.deliver(alice, 1);
 
-        bytes memory reopen = abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cy.bridge), LIMIT, LIMIT, EV));
+        bytes memory reopen = abi.encodeCall(BridgedEnforcedToken.setLimits,
+            (address(cy.bridge), LIMIT, LIMIT, cy.t.bridgeVersionOf(address(cy.bridge)), EV));
         (bytes memory sigs, uint256 dl) = _fastSigs(cy, reopen);
         vm.expectRevert(TieredAuthority.NotRestrictive.selector); // raising a limit is not restrictive
         cy.a.execute(address(cy.t), reopen, EV, dl, sigs);
@@ -262,12 +267,13 @@ contract Bridge is Test {
     }
 
     function test_partialLimitCutIsFastToo() public {
-        bytes memory cut = abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cx.bridge), LIMIT / 10, LIMIT, EV));
+        bytes memory cut =
+            abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cx.bridge), LIMIT / 10, LIMIT, 0, EV));
         _fast(cx, cut);
         _on(cx);
         assertEq(cx.t.mintingMaxLimitOf(address(cx.bridge)), LIMIT / 10);
         assertEq(cx.t.mintingCurrentLimitOf(address(cx.bridge)), LIMIT / 10);
-        bytes memory mixed = abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cx.bridge), 0, LIMIT + 1, EV));
+        bytes memory mixed = abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cx.bridge), 0, LIMIT + 1, 0, EV));
         (bytes memory sigs, uint256 dl) = _fastSigs(cx, mixed);
         vm.expectRevert(TieredAuthority.NotRestrictive.selector); // raises the burning limit
         cx.a.execute(address(cx.t), mixed, EV, dl, sigs);

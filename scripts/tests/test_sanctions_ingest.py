@@ -76,8 +76,11 @@ class Primitives(unittest.TestCase):
         self.assertEqual(int.from_bytes(words[2], "big"), 2)
         self.assertEqual(words[3][-20:].hex(), "11" * 20)
         self.assertEqual(words[4][-20:].hex(), "22" * 20)
-        s = si.encode_set_status(a[0], 0, e)
+        s = si.encode_unblock_sanctions(a[0], 7, e)
         self.assertEqual(len(s), 4 + 96)
+        self.assertEqual(s[:4].hex(), si.keccak256(b"unblockSanctions(address,uint24,bytes32)")[:4].hex())
+        self.assertEqual(int.from_bytes(s[4 + 32 : 4 + 64], "big"), 7)  # expectedVersion word
+        self.assertEqual(s[4 + 64:], e)
 
     def test_gas_model_is_an_upper_envelope(self):
         m = si.gas_model(ROOT / "results" / "batch_update.csv")
@@ -204,7 +207,7 @@ class Batching(Base):
         self.assertEqual(len(m["diff"]["add"]), 20)
         self.assertEqual(sorted(m["diff"]["remove"]), sorted(si.to_checksum(a) for a in v1[:5]))
         self.assertEqual(m["diff"]["unchanged"], 95)
-        removals = [b for b in m["batches"] if b["function"].startswith("setStatus")]
+        removals = [b for b in m["batches"] if b["function"].startswith("unblockSanctions")]
         self.assertEqual(len(removals), 5)
         self.assertTrue(all(b["tier"] == "slow" and "review" in b for b in removals))
         prev_e = json.loads((self.tmp / "v1" / "manifest.json").read_text())["evidenceHash"]
@@ -319,32 +322,50 @@ class OnChain(Base):
                 self.node.kill()
                 self.node.wait()
 
-    def _block(self, a: str):
-        r = subprocess.run(["cast", "send", self.token, "setStatus(address,uint8,bytes32)", a, "2", "0x" + "00" * 32,
-                            "--rpc-url", self.rpc, "--private-key", self.KEY], capture_output=True, text=True)
+    def _sanction(self, addrs: list[str]):
+        arg = "[" + ",".join(addrs) + "]"
+        r = subprocess.run(["cast", "send", self.token, "blockBatch(address[],bytes32)", arg,
+                            "0x" + "00" * 32, "--rpc-url", self.rpc, "--private-key", self.KEY],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def _case_block(self, rid: str, a: str):
+        r = subprocess.run(["cast", "send", self.token, "placeRestriction(bytes32,address,uint8,bytes32)",
+                            rid, a, "2", "0x" + "00" * 32, "--rpc-url", self.rpc, "--private-key", self.KEY],
+                           capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_drift_and_already_blocked_reported(self):
         v1 = [fx.addr("s", i) for i in range(6)]
         self.build(self.pair("v1", v1), "v1")
-        for a in v1[1:]:
-            self._block(a)  # v1 applied, except v1[0]: someone lifted (or never applied) it
+        self._sanction(v1[1:])  # v1 applied, except v1[0]: someone lifted (or never applied) it
         v2 = v1 + [fx.addr("n", 0), fx.addr("n", 1)]
-        self._block(v2[-1])  # already blocked by a lawful order
+        self._case_block("0x" + "11" * 32, v2[-1])  # already blocked by a lawful order
         code, _, err, m = self.build(self.pair("v2", v2, date="10/15/2026"), "v2",
                                      "--previous", str(self.tmp / "v1" / "manifest.json"),
                                      "--rpc", self.rpc, "--token", self.token)
         self.assertEqual(code, 3, err)  # drift is an error the operator must look at
         report = (self.tmp / "v2" / "report.md").read_text()
         self.assertIn(f"DRIFT: {si.to_checksum(v1[0])}", report)
-        self.assertIn(f"info: {si.to_checksum(v2[-1])} is already BLOCKED", report)
+        self.assertIn(f"info: {si.to_checksum(v2[-1])} is already BLOCKED on-chain by another source", report)
         self.assertEqual(len(m["diff"]["add"]), 2)  # batches do not depend on chain state
+
+    def test_case_blocked_without_sanctioned_bit_reports_drift(self):
+        v1 = [fx.addr("s", i) for i in range(4)]
+        self.build(self.pair("v1", v1), "v1")
+        self._sanction(v1[1:])
+        self._case_block("0x" + "22" * 32, v1[0])  # statusOf == BLOCKED, but SANCTIONED bit is unset
+        code, _, err, _ = self.build(self.pair("v1b", v1, non_evm=2), "v1b",
+                                     "--previous", str(self.tmp / "v1" / "manifest.json"),
+                                     "--rpc", self.rpc, "--token", self.token)
+        self.assertEqual(code, 3, err)
+        report = (self.tmp / "v1b" / "report.md").read_text()
+        self.assertIn(f"DRIFT: {si.to_checksum(v1[0])}", report)
 
     def test_consistent_chain_passes(self):
         v1 = [fx.addr("s", i) for i in range(4)]
         self.build(self.pair("v1", v1), "v1")
-        for a in v1:
-            self._block(a)
+        self._sanction(v1)
         code, _, err, _ = self.build(self.pair("v1b", v1, non_evm=2), "v1b",
                                      "--previous", str(self.tmp / "v1" / "manifest.json"),
                                      "--rpc", self.rpc, "--token", self.token)

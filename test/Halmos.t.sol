@@ -325,7 +325,7 @@ contract HalmosProofs is SymTest, Test {
         s0 = t.totalSupply();
 
         _framePick();
-        bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.setStatus, (a, s, ev)));
+        bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.setStatus, (a, s, t.statusVersionOf(a), ev)));
         if (!ok) return;
 
         assert(s <= 2);
@@ -436,7 +436,7 @@ contract HalmosProofs is SymTest, Test {
     {
         vm.assume(caller != AUTH);
         bytes memory data;
-        if (sel == EnforcedToken.setStatus.selector) data = abi.encodeCall(EnforcedToken.setStatus, (a, s, ev));
+        if (sel == EnforcedToken.setStatus.selector) data = abi.encodeCall(EnforcedToken.setStatus, (a, s, 0, ev));
         else if (sel == EnforcedToken.placeHold.selector) data = abi.encodeCall(EnforcedToken.placeHold, (id, a, amt, ev));
         else if (sel == EnforcedToken.releaseHold.selector) data = abi.encodeCall(EnforcedToken.releaseHold, (id, ev));
         else if (sel == EnforcedToken.seize.selector) data = abi.encodeCall(EnforcedToken.seize, (id, amt, a, ev));

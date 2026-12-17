@@ -144,8 +144,10 @@ contract Tiered is Test {
         _run(q);
     }
 
-    function _status(address x, uint8 s) internal pure returns (bytes memory) {
-        return abi.encodeCall(EnforcedToken.setStatus, (x, s, EV));
+    function _status(address x, uint8 s) internal view returns (bytes memory) {
+        // restrictive calls ignore expectedVersion; permissive ones bind the current version
+        // (stale-version regression tests construct their calldata with an explicit old version)
+        return abi.encodeCall(EnforcedToken.setStatus, (x, s, t.statusVersionOf(x), EV));
     }
 
     function _wrapped(bytes4 sel) internal pure returns (bytes memory) {
@@ -241,11 +243,12 @@ contract Tiered is Test {
         vm.expectRevert();
         a.execute(address(t), data, EV, dl, sigs);
 
-        bytes32 d2 = a.fastDigest(address(t), _status(bob, 1), EV, a.nonce(), dl);
+        bytes memory bobData = _status(bob, 1); // build before expectRevert: _status now reads the token
+        bytes32 d2 = a.fastDigest(address(t), bobData, EV, a.nonce(), dl);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(spk[0], d2);
         bytes memory dup = bytes.concat(abi.encodePacked(r, s, v), abi.encodePacked(r, s, v));
         vm.expectRevert(TieredAuthority.SignersNotAscending.selector);
-        a.execute(address(t), _status(bob, 1), EV, dl, dup);
+        a.execute(address(t), bobData, EV, dl, dup);
     }
 
     function test_deadline() public {

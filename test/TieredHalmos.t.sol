@@ -190,7 +190,7 @@ contract TieredProofs is SymTest, Test {
         pure
         returns (bytes memory)
     {
-        if (which == 0) return abi.encodeCall(EnforcedToken.setStatus, (x, s, ev));
+        if (which == 0) return abi.encodeCall(EnforcedToken.setStatus, (x, s, 0, ev));
         if (which == 1 || which == 2) {
             address[] memory xs = new address[](which);
             xs[0] = x;
@@ -281,7 +281,13 @@ contract TieredProofs is SymTest, Test {
         vm.assume(a.token() == address(t));
         bytes memory data = abi.encodeCall(
             BridgedEnforcedToken.setLimits,
-            (bridge, svm.createUint256("mintLimit"), svm.createUint256("burnLimit"), svm.createBytes32("ev"))
+            (
+                bridge,
+                svm.createUint256("mintLimit"),
+                svm.createUint256("burnLimit"),
+                t.bridgeVersionOf(bridge),
+                svm.createBytes32("ev")
+            )
         );
         mmax0 = t.mintingMaxLimitOf(o);
         bmax0 = t.burningMaxLimitOf(o);

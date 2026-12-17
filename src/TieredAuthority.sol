@@ -5,14 +5,21 @@ pragma solidity 0.8.28;
 interface IEnforcedToken {
     function authority() external view returns (address);
     function statusOf(address a) external view returns (uint8);
-    function setStatus(address a, uint8 s, bytes32 evidenceHash) external;
+    function setStatus(address a, uint8 s, uint24 expectedVersion, bytes32 evidenceHash) external;
     function blockBatch(address[] calldata accounts, bytes32 evidenceHash) external;
     function placeHold(bytes32 id, address a, uint96 amt, bytes32 evidenceHash) external;
+    function placeRestriction(bytes32 id, address a, uint8 level, bytes32 evidenceHash) external;
     function seize(bytes32 id, uint96 amt, address dest, bytes32 evidenceHash) external;
     function burnFromHold(bytes32 id, uint96 amt, bytes32 evidenceHash) external;
     function setCustody(address a, bool allowed, bytes32 evidenceHash) external;
     // bridged tokens only (BridgedEnforcedToken, ERC-7281 limits)
-    function setLimits(address bridge, uint256 mintingLimit, uint256 burningLimit, bytes32 evidenceHash) external;
+    function setLimits(
+        address bridge,
+        uint256 mintingLimit,
+        uint256 burningLimit,
+        uint256 expectedVersion,
+        bytes32 evidenceHash
+    ) external;
     function mintingMaxLimitOf(address bridge) external view returns (uint256);
     function burningMaxLimitOf(address bridge) external view returns (uint256);
 }
@@ -22,12 +29,13 @@ interface IEnforcedToken {
 ///
 ///   * Fast tier (`execute`): RESTRICTIVE and reversible actions on the bound token only, i.e.
 ///     setStatus that strictly raises an account's restriction (Active < Frozen < Blocked),
-///     blockBatch, placeHold, and (for a bridged token) setLimits that raises neither of a
-///     bridge's limits, so a compromised bridge can be shut down immediately, and setCustody that
-///     removes a custody account. Quorum M_r with at least `rolesR` distinct signer roles,
-///     no delay, and a per-epoch budget on the number of accounts restrained.
+///     blockBatch, placeHold, placeRestriction, and (for a bridged token) setLimits that raises
+///     neither of a bridge's limits, so a compromised bridge can be shut down immediately, and
+///     setCustody that removes a custody account. Quorum M_r with at least `rolesR` distinct signer
+///     roles, no delay, and a per-epoch budget on the number of accounts restrained.
 ///   * Slow tier (`queue` -> `executeQueued`): EVERYTHING ELSE, i.e. unfreeze/unblock,
-///     release, seize, burn, adding a custody account, any other target, and every change to this
+///     liftRestriction, sanctions delisting (unblockSanctions), release, seize, burn, adding a
+///     custody account, any other target, and every change to this
 ///     contract's own configuration (signer rotation, guardians, thresholds, delay, budgets). Quorum M_i > M_r
 ///     with at least `rolesI` distinct roles; executable only in [eta, eta + GRACE], where
 ///     eta = queue time + delay; cancellable before execution by a disjoint guardian quorum.
@@ -257,7 +265,7 @@ contract TieredAuthority {
         if (target != token || target == address(0) || data.length < 4) return 0;
         bytes4 sel = bytes4(data[:4]);
         if (sel == IEnforcedToken.setStatus.selector) {
-            (address a, uint8 s,) = abi.decode(data[4:], (address, uint8, bytes32));
+            (address a, uint8 s,,) = abi.decode(data[4:], (address, uint8, uint24, bytes32));
             return (s <= BLOCKED && s > IEnforcedToken(target).statusOf(a)) ? 1 : 0;
         }
         if (sel == IEnforcedToken.blockBatch.selector) {
@@ -267,8 +275,10 @@ contract TieredAuthority {
             return uint256(bytes32(data[4 + off:36 + off]));
         }
         if (sel == IEnforcedToken.placeHold.selector) return 1;
+        if (sel == IEnforcedToken.placeRestriction.selector) return 1;
+        // liftRestriction and unblockSanctions are permissive: unknown here, weight 0, slow tier only
         if (sel == IEnforcedToken.setLimits.selector) {
-            (address b, uint256 m, uint256 u,) = abi.decode(data[4:], (address, uint256, uint256, bytes32));
+            (address b, uint256 m, uint256 u,,) = abi.decode(data[4:], (address, uint256, uint256, uint256, bytes32));
             IEnforcedToken tk = IEnforcedToken(target);
             return (m <= tk.mintingMaxLimitOf(b) && u <= tk.burningMaxLimitOf(b)) ? 1 : 0;
         }

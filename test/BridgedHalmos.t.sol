@@ -129,7 +129,9 @@ contract BridgedProofs is HalmosProofs {
         c0 = t.logCount();
         bytes32 h0 = t.logHead();
         _framePick();
-        bool ok = _call(caller, abi.encodeCall(BridgedEnforcedToken.setLimits, (bridge, m, u, ev)));
+        bool ok = _call(
+            caller, abi.encodeCall(BridgedEnforcedToken.setLimits, (bridge, m, u, _bt().bridgeVersionOf(bridge), ev))
+        );
         if (!ok) return;
         assert(caller == AUTH);
         assert(_bt().mintingMaxLimitOf(bridge) == m && _bt().burningMaxLimitOf(bridge) == u);

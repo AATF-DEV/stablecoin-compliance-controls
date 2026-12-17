@@ -135,7 +135,7 @@ contract Bench is Test {
     }
 
     function WARM_ENF() internal pure returns (bytes memory) {
-        return abi.encodeCall(EnforcedToken.setStatus, (address(0xDEAD), 2, EV));
+        return abi.encodeCall(EnforcedToken.setStatus, (address(0xDEAD), 2, 0, EV));
     }
 
     // ===================================================================
@@ -232,14 +232,14 @@ contract Bench is Test {
     function test_C_quorumOverhead() public {
         string memory f = "results/quorum.csv";
         _header(f);
-        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (bob, 1, EV));
+        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (bob, 1, 0, EV));
         {
             address key = address(0xC0FFEE);
             EnforcedToken t = new EnforcedToken(key, new address[](0));
             vm.prank(key);
-            t.setStatus(address(0xDEAD), 2, EV); // warm-up
+            t.setStatus(address(0xDEAD), 2, 0, EV); // warm-up
             vm.prank(key);
-            t.setStatus(bob, 1, EV);
+            t.setStatus(bob, 1, 0, EV);
             _row(f, "single_key", 1, data, vm.lastCallGas());
         }
         for (uint256 m = 1; m <= 5; ++m) {
@@ -331,7 +331,7 @@ contract Bench is Test {
         bytes32 h2 = keccak256("hold-2");
         bytes memory cd;
 
-        cd = _execCalldata(a, pks, 2, address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV)));
+        cd = _execCalldata(a, pks, 2, address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV)));
         _exec(a, cd);
         _row(f, "freeze", 0, cd, vm.lastCallGas());
 
@@ -354,7 +354,9 @@ contract Bench is Test {
         _exec(a, cd);
         _row(f, "release", 0, cd, vm.lastCallGas());
 
-        cd = _execCalldata(a, pks, 2, address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 0, EV)));
+        cd = _execCalldata(
+            a, pks, 2, address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 0, t.statusVersionOf(alice), EV))
+        );
         _exec(a, cd);
         _row(f, "unfreeze", 0, cd, vm.lastCallGas());
 
@@ -468,11 +470,11 @@ contract Bench is Test {
         bytes memory cd;
 
         // fast tier
-        cd = _fastCd(a, address(t), abi.encodeCall(EnforcedToken.setStatus, (bob, 1, EV)), _pick(spk, 0, 3));
+        cd = _fastCd(a, address(t), abi.encodeCall(EnforcedToken.setStatus, (bob, 1, 0, EV)), _pick(spk, 0, 3));
         _call(address(a), cd);
         _row(f, "fast_freeze_zero_balance", 2, cd, vm.lastCallGas());
 
-        cd = _fastCd(a, address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV)), _pick(spk, 0, 3));
+        cd = _fastCd(a, address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV)), _pick(spk, 0, 3));
         _call(address(a), cd);
         _row(f, "fast_freeze_funded", 2, cd, vm.lastCallGas());
 
@@ -491,7 +493,7 @@ contract Bench is Test {
         _call(address(a), cd);
         _row(f, "slow_execute_seize", 3, cd, vm.lastCallGas());
 
-        bytes memory unfreeze = abi.encodeCall(EnforcedToken.setStatus, (alice, 0, EV));
+        bytes memory unfreeze = abi.encodeCall(EnforcedToken.setStatus, (alice, 0, t.statusVersionOf(alice), EV));
         (qcd, n, dl) = _queueCd(a, address(t), unfreeze, _pick(spk, 0, 1, 3));
         _call(address(a), qcd);
         _row(f, "slow_queue_unfreeze", 3, qcd, vm.lastCallGas());
@@ -501,9 +503,10 @@ contract Bench is Test {
         _row(f, "slow_execute_unfreeze", 3, cd, vm.lastCallGas());
 
         // guardian cancellation of a queued action
-        (qcd, n, dl) = _queueCd(a, address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV)), _pick(spk, 0, 1, 3));
+        (qcd, n, dl) =
+            _queueCd(a, address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV)), _pick(spk, 0, 1, 3));
         _call(address(a), qcd);
-        bytes32 id = a.digest(address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV)), EV, n, dl);
+        bytes32 id = a.digest(address(t), abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV)), EV, n, dl);
         cd = abi.encodeCall(TieredAuthority.cancel, (id, _sortedSigs(a.cancelDigest(id), _pick(gpk, 0, 2))));
         _call(address(a), cd);
         _row(f, "guardian_cancel", 2, cd, vm.lastCallGas());
@@ -531,7 +534,10 @@ contract Bench is Test {
         vm.prank(alice);
         t.approve(address(br), type(uint256).max);
 
-        bytes memory lim = abi.encodeCall(BridgedEnforcedToken.setLimits, (address(br), 1_000_000e6, 1_000_000e6, EV));
+        bytes memory lim = abi.encodeCall(
+            BridgedEnforcedToken.setLimits,
+            (address(br), 1_000_000e6, 1_000_000e6, t.bridgeVersionOf(address(br)), EV)
+        );
         (bytes memory qcd, uint256 n, uint256 dl) = _queueCd(a, address(t), lim, _pick(spk, 0, 1, 3));
         _call(address(a), qcd);
         vm.warp(block.timestamp + 2 days);
@@ -555,7 +561,9 @@ contract Bench is Test {
         t.transfer(bob, 1000e6);
         _row(f, "bridged_token_transfer", 0, cd, vm.lastCallGas());
 
-        cd = _fastCd(a, address(t), abi.encodeCall(BridgedEnforcedToken.setLimits, (address(br), 0, 0, EV)), _pick(spk, 0, 3));
+        cd = _fastCd(
+            a, address(t), abi.encodeCall(BridgedEnforcedToken.setLimits, (address(br), 0, 0, 0, EV)), _pick(spk, 0, 3)
+        );
         _call(address(a), cd);
         _row(f, "fast_bridge_shutdown", 2, cd, vm.lastCallGas());
         assertEq(t.mintingMaxLimitOf(address(br)), 0);

@@ -73,7 +73,7 @@ contract Handler is Test {
     function setStatus(uint256 as_, uint8 s) external {
         address a = _actor(as_);
         s = uint8(bound(s, 0, 2));
-        t.setStatus(a, s, EV);
+        t.setStatus(a, s, t.statusVersionOf(a), EV); // fresh version: loosening is never stale here
         _logged(1, keccak256(abi.encode(a, s)));
     }
 

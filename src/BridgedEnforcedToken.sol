@@ -39,6 +39,7 @@ contract BridgedEnforcedToken is EnforcedToken {
     struct BridgeLimits {
         Limit minting;
         Limit burning;
+        uint256 version; // bumped on every limit change; anti-stale guard for limit raises
     }
 
     mapping(address => BridgeLimits) internal _bridges;
@@ -61,15 +62,15 @@ contract BridgedEnforcedToken is EnforcedToken {
             Limit storage l = _bridges[msg.sender].minting;
             if (l.max == 0) revert NotMinter();
             // a BLOCKED bridge is shut in both directions, as for burn
-            if (_acct[msg.sender].status == BLOCKED) revert Restricted(msg.sender);
+            if (_acct[msg.sender].flags & BLOCK_MASK != 0) revert Restricted(msg.sender);
             _use(l, amt);
         }
         Account storage t = _acct[to];
-        if (t.status == BLOCKED) revert Restricted(to);
+        if (t.flags & BLOCK_MASK != 0) revert Restricted(to);
         uint256 nb = uint256(t.balance) + amt;
-        if (nb > type(uint128).max) revert Overflow();
-        // forge-lint: disable-next-line(unsafe-typecast) -- bounded: nb <= type(uint128).max checked above
-        t.balance = uint128(nb);
+        if (nb > type(uint112).max) revert Overflow();
+        // forge-lint: disable-next-line(unsafe-typecast) -- bounded: nb <= type(uint112).max checked above
+        t.balance = uint112(nb);
         totalSupply += amt;
         emit Transfer(address(0), to, amt);
     }
@@ -78,34 +79,49 @@ contract BridgedEnforcedToken is EnforcedToken {
     function burn(address user, uint256 amt) external {
         Limit storage l = _bridges[msg.sender].burning;
         if (l.max == 0) revert NotBridge();
-        if (_acct[msg.sender].status == BLOCKED) revert Restricted(msg.sender); // a blocked bridge is shut
+        if (_acct[msg.sender].flags & BLOCK_MASK != 0) revert Restricted(msg.sender); // a blocked bridge is shut
         if (msg.sender != user) {
             uint256 a = allowance[user][msg.sender];
             if (a != type(uint256).max) allowance[user][msg.sender] = a - amt;
         }
         Account memory u = _acct[user];
-        if (u.status != ACTIVE) revert Restricted(user); // FROZEN and BLOCKED cannot send value across
+        if (u.flags != 0) revert Restricted(user); // any restriction stops bridging out
         if (uint256(u.balance) - u.held < amt) revert InsufficientSpendable(); // held value cannot leave
         _use(l, amt);
         unchecked {
-            // forge-lint: disable-next-line(unsafe-typecast) -- bounded: amt <= balance - held < 2^128
-            _acct[user].balance = u.balance - uint128(amt);
+            // forge-lint: disable-next-line(unsafe-typecast) -- bounded: amt <= balance - held < 2^112
+            _acct[user].balance = u.balance - uint112(amt);
         }
         totalSupply -= amt;
         emit Transfer(user, address(0), amt);
     }
 
     // ================================================================ limits (authority only)
-    function setLimits(address bridge, uint256 mintingLimit, uint256 burningLimit, bytes32 evidenceHash)
-        external
-        onlyAuthority
-    {
+    /// @notice Set both maxima for a bridge. Lowering them (e.g. to 0 for a compromised bridge) is
+    ///         restrictive and needs no version guard; raising either is permissive and must carry
+    ///         the bridge version the caller reviewed, so a stale queued raise cannot reopen a
+    ///         bridge after an emergency fast-tier cut. Every change bumps the version.
+    function setLimits(
+        address bridge,
+        uint256 mintingLimit,
+        uint256 burningLimit,
+        uint256 expectedVersion,
+        bytes32 evidenceHash
+    ) external onlyAuthority {
         if (mintingLimit > type(uint112).max || burningLimit > type(uint112).max) revert Overflow();
         BridgeLimits storage b = _bridges[bridge];
+        if ((mintingLimit > b.minting.max || burningLimit > b.burning.max) && expectedVersion != b.version) {
+            revert StaleVersion();
+        }
         _change(b.minting, mintingLimit);
         _change(b.burning, burningLimit);
+        b.version += 1;
         emit BridgeLimitsSet(mintingLimit, burningLimit, bridge);
         _log(A_LIMITS, keccak256(abi.encode(bridge, mintingLimit, burningLimit)), evidenceHash);
+    }
+
+    function bridgeVersionOf(address bridge) external view returns (uint256) {
+        return _bridges[bridge].version;
     }
 
     function mintingMaxLimitOf(address bridge) external view returns (uint256) {

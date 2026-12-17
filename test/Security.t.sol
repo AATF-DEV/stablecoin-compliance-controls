@@ -52,13 +52,13 @@ contract Security is Test {
 
     // ---------------------------------------------------------- quorum
     function test_quorumAcceptsMofN() public {
-        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV));
+        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV));
         a.execute(address(t), data, EV, block.timestamp + 1, _sigs(data, 0, _two()));
         assertEq(t.statusOf(alice), 1);
     }
 
     function test_rejectsBelowThreshold() public {
-        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV));
+        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV));
         uint256[] memory k = new uint256[](1);
         k[0] = pks[0];
         bytes memory sg = _sigs(data, 0, k);
@@ -67,7 +67,7 @@ contract Security is Test {
     }
 
     function test_rejectsDuplicateSigner() public {
-        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV));
+        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV));
         uint256[] memory k = new uint256[](2);
         k[0] = pks[0];
         k[1] = pks[0];
@@ -77,7 +77,7 @@ contract Security is Test {
     }
 
     function test_rejectsOutsider() public {
-        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV));
+        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV));
         uint256[] memory k = new uint256[](2);
         k[0] = pks[0];
         k[1] = 0xBAD; // not a signer
@@ -89,7 +89,7 @@ contract Security is Test {
     }
 
     function test_rejectsReplay() public {
-        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV));
+        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV));
         bytes memory s = _sigs(data, 0, _two());
         a.execute(address(t), data, EV, block.timestamp + 1, s);
         vm.expectRevert(); // nonce advanced: recovered addresses no longer match signers
@@ -97,16 +97,16 @@ contract Security is Test {
     }
 
     function test_rejectsTamperedCalldata() public {
-        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV));
+        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV));
         bytes memory s = _sigs(data, 0, _two());
-        bytes memory other = abi.encodeCall(EnforcedToken.setStatus, (bob, 2, EV));
+        bytes memory other = abi.encodeCall(EnforcedToken.setStatus, (bob, 2, 0, EV));
         vm.expectRevert();
         a.execute(address(t), other, EV, block.timestamp + 1, s);
     }
 
     function test_directCallsRejected() public {
         vm.expectRevert(EnforcedToken.NotAuthority.selector);
-        t.setStatus(alice, 2, EV);
+        t.setStatus(alice, 2, 0, EV);
         vm.expectRevert(EnforcedToken.NotAuthority.selector);
         t.seize(keccak256("x"), 1, bob, EV);
         vm.expectRevert(EnforcedToken.NotAuthority.selector);
@@ -129,7 +129,7 @@ contract Security is Test {
     }
 
     function test_freezeIsReceiveOnly() public {
-        _act(abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV)));
+        _act(abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV)));
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(EnforcedToken.Restricted.selector, alice));
         t.transfer(bob, 1);
@@ -139,7 +139,7 @@ contract Security is Test {
     }
 
     function test_blockStopsInbound() public {
-        _act(abi.encodeCall(EnforcedToken.setStatus, (alice, 2, EV)));
+        _act(abi.encodeCall(EnforcedToken.setStatus, (alice, 2, 0, EV)));
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(EnforcedToken.Restricted.selector, alice));
         t.transfer(alice, 1);
@@ -148,7 +148,7 @@ contract Security is Test {
     function test_blockedSpenderCannotTransferFrom() public {
         vm.prank(alice);
         t.approve(bob, 100);
-        _act(abi.encodeCall(EnforcedToken.setStatus, (bob, 2, EV)));
+        _act(abi.encodeCall(EnforcedToken.setStatus, (bob, 2, 0, EV)));
         vm.prank(bob);
         vm.expectRevert(abi.encodeWithSelector(EnforcedToken.Restricted.selector, bob));
         t.transferFrom(alice, address(0xC), 1);
@@ -233,7 +233,7 @@ contract Security is Test {
 
     function test_logIsHashChained() public {
         bytes32 h0 = t.logHead();
-        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, EV));
+        bytes memory data = abi.encodeCall(EnforcedToken.setStatus, (alice, 1, 0, EV));
         _act(data);
         bytes32 expect = keccak256(abi.encode(h0, uint256(0), uint8(1), keccak256(abi.encode(alice, uint8(1))), EV));
         assertEq(t.logHead(), expect);
