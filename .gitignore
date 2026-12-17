@@ -1,7 +1,11 @@
-# Foundry build output
+# Foundry build & local deployment state output
 out/
 cache/
 broadcast/
+deployments/*
+!deployments/chain-11155111.json
+!deployments/chain-84532.json
+.env
 
 # Python
 __pycache__/

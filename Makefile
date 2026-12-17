@@ -1,6 +1,6 @@
 # Requires: Foundry v1.5.1 (forge, anvil, cast), Python 3.10+ with requirements.txt installed,
 # and Halmos 0.3.3 for `prove` and `mutate`. See README, "Step by step".
-.PHONY: all build test tools ingest prove mutate bench data report timing plot reproduce clean
+.PHONY: all build test tools deploy-test ingest prove mutate bench data report timing plot reproduce clean
 
 # Where `make plot` writes the figure; e.g. `make plot PLOT_DIR=../paper/figures` for the paper.
 PLOT_DIR ?= results
@@ -24,9 +24,13 @@ build:
 test:
 	forge test --mc "Security|Invariants|Tiered|Bridge"
 
-# Off-chain tooling: sanctions-list ingestion unit tests (on-chain checks use anvil)
+# Off-chain tooling & deployment workflow unit/integration tests
 tools:
 	python3 -m unittest discover -s scripts/tests -v
+
+# Standalone deployment & empirical fee-measurement tests (local Anvil RPC)
+deploy-test:
+	python3 -m unittest scripts/tests/test_deploy_workflow.py scripts/tests/test_measure_fees.py -v
 
 # Ingestion demo: regenerate data/ingest/ and execute its actions on-chain (--isolate is REQUIRED)
 ingest:
@@ -72,7 +76,7 @@ plot:
 # What CI's reproduce job runs: regenerate every committed result and fail unless all are identical.
 reproduce: test tools ingest bench data report
 	git diff --exit-code -- results data
-	test -z "$$(git status --porcelain --untracked-files=all -- results data)"
+	test -z "$$(git ls-files --others --exclude-standard -- results data)"
 	@echo "All committed results and data reproduced exactly."
 
 clean:
