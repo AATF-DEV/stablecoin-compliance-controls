@@ -5,6 +5,7 @@ import {Test, Vm} from "forge-std/Test.sol";
 import {EnforcedToken} from "../src/EnforcedToken.sol";
 import {BridgedEnforcedToken} from "../src/BridgedEnforcedToken.sol";
 import {TieredAuthority} from "../src/TieredAuthority.sol";
+import {TieredHandler} from "./TieredInvariants.t.sol";
 
 /// Unit tests for the asymmetric (tiered) compliance authority of Section 5.5.
 ///
@@ -791,5 +792,52 @@ contract Tiered is Test {
         vm.expectRevert(TieredAuthority.ZeroTarget.selector);
         _run(q);
         assertEq(t.statusOf(alice), 0);
+    }
+
+    /// M09 concrete reachability: a legitimate fast-tier `placeRestriction` satisfying quorum,
+    /// budget, nonce, and token preconditions succeeds via `TieredAuthority.execute` and increments
+    /// both `fastNonce` and `statusVersion`.
+    function test_fastPlaceRestrictionSucceedsWithValidPreconditions() public {
+        bytes32 rid = keccak256("case-reachability-1");
+        uint256 fn0 = a.fastNonce();
+        uint256 sn0 = a.slowNonce();
+        uint24 v0 = t.statusVersionOf(alice);
+        _fast(abi.encodeCall(EnforcedToken.placeRestriction, (rid, alice, 1, EV)), _s(0, 3));
+        (address ra, uint8 rl, bool ract) = t.restrictions(rid);
+        assertEq(ra, alice);
+        assertEq(rl, 1);
+        assertTrue(ract);
+        assertEq(t.statusOf(alice), 1);
+        assertEq(t.freezeCount(alice), 1);
+        assertEq(t.statusVersionOf(alice), v0 + 1);
+        assertEq(a.fastNonce(), fn0 + 1);
+        assertEq(a.slowNonce(), sn0);
+    }
+
+    /// M12 deterministic check: verifies TieredHandler separates eligible successes from expected
+    /// rejections (duplicate restriction/hold ids) with zero unexpected rejections.
+    function test_handlerEligibilityAndCounters() public {
+        vm.warp(1_800_000_000);
+        TieredHandler h = new TieredHandler();
+        h.fastRestrict(0, 1, 5);
+        assertEq(h.fastRestrictSucceeded(), 1);
+        assertEq(h.expectedRejectionCount(), 0);
+        assertEq(h.unexpectedRejectionCount(), 0);
+
+        // Re-attempting the same restriction salt (5) is an expected rejection (tombstone reuse).
+        h.fastRestrict(0, 1, 5);
+        assertEq(h.fastRestrictSucceeded(), 1);
+        assertEq(h.expectedRejectionCount(), 1);
+        assertEq(h.unexpectedRejectionCount(), 0);
+
+        // Same for hold creation + expected id-reuse rejection + slow lift execution.
+        h.fastHold(0, 100e6, 7);
+        h.fastHold(0, 100e6, 7);
+        h.slowLift(0);
+        h.executeQueued(1);
+        assertEq(h.fastHoldSucceeded(), 1);
+        assertEq(h.expectedRejectionCount(), 2);
+        assertEq(h.unexpectedRejectionCount(), 0);
+        assertFalse(h.unexpectedRejectionViolation());
     }
 }

@@ -20,6 +20,7 @@ contract Handler is Test {
     bytes32 public ghostHead;
     bool public frozenOutflowViolation;
     bool public unbackedDebitViolation;
+    bool public holdReuseViolation;
 
     bytes32 constant EV = keccak256("ev");
 
@@ -79,16 +80,22 @@ contract Handler is Test {
 
     function placeHold(uint256 as_, uint96 amt, uint256 salt) external {
         address a = _actor(as_);
+        // small id space so the fuzzer actively re-attempts already-used ids across accounts (R2-1)
+        salt = bound(salt, 0, 49);
         bytes32 id = keccak256(abi.encode(salt));
-        if (everCreated[id]) return;
         uint256 spendable = t.spendableOf(a);
         if (spendable == 0) return;
         amt = uint96(bound(amt, 1, spendable));
-        t.placeHold(id, a, amt, EV);
-        everCreated[id] = true;
-        holdIds.push(id);
-        ghostHeld[a] += amt;
-        _logged(2, keccak256(abi.encode(id, a, amt)));
+        // No everCreated guard: attempt the hold even for a used id. A lifetime-unique id must
+        // reject reuse (HoldExists) on ANY account, including retired tombstones; ghosts update
+        // only on success, and a successful rebind of a used id is flagged as a violation.
+        try t.placeHold(id, a, amt, EV) {
+            if (everCreated[id]) holdReuseViolation = true;
+            everCreated[id] = true;
+            holdIds.push(id);
+            ghostHeld[a] += amt;
+            _logged(2, keccak256(abi.encode(id, a, amt)));
+        } catch {}
     }
 
     function releaseHold(uint256 i) external {
@@ -148,6 +155,13 @@ contract Invariants is Test {
     /// Inv. 1 (hold precedence): seize/burn only ever debit value that was held.
     function invariant_holdPrecedence() public view {
         assertFalse(h.unbackedDebitViolation());
+    }
+
+    /// R2-1: a hold id is lifetime-unique — once created it can never be rebound, on any account,
+    /// even after release/seize/burn retires it to a tombstone. The handler actively re-attempts
+    /// used ids (no everCreated guard); none may succeed.
+    function invariant_holdIdLifetimeUnique() public view {
+        assertFalse(h.holdReuseViolation());
     }
 
     /// Inv. 2 (spendable safety) + hold bookkeeping: held(a) <= balance(a) and equals the sum of active holds.
