@@ -20,6 +20,14 @@ import {EnforcedToken} from "../src/EnforcedToken.sol";
 /// arbitrary other allowance entry is unchanged by every call. Likewise for the custody list:
 /// seize credits only a custody account, setCustody changes exactly one entry, and an arbitrary
 /// other custody entry is unchanged by every call.
+///
+/// Account state is read straight from the packed storage slot with `vm.load` (see _a), not via
+/// the view getters: this observes the same symbolic storage the contract reads, but avoids an
+/// external call (and statusOf's branching) per observation, keeping the path count small.
+/// Coverage includes the v2.0.0 mechanisms: lifetime-unique hold tombstones and zero-amount
+/// rejection; identified overlapping restrictions (placeRestriction / liftRestriction) with
+/// per-account counters and orthogonal flag bits; sanctions delisting (unblockSanctions);
+/// statusVersion monotonicity and the anti-stale expectedVersion guards on permissive actions.
 contract HalmosProofs is SymTest, Test {
     EnforcedToken t;
     address constant AUTH = address(0xA0);
@@ -33,6 +41,10 @@ contract HalmosProofs is SymTest, Test {
         uint256 bal;
         uint256 held;
         uint8 st;
+        uint8 fl;
+        uint24 ver;
+        uint32 fc;
+        uint32 bc;
     }
 
     function setUp() public virtual {
@@ -41,20 +53,44 @@ contract HalmosProofs is SymTest, Test {
     }
 
     // ------------------------------------------------------------ helpers
+    // restriction-source bits, mirroring EnforcedToken's public constants. Reading them through
+    // the contract (t.SANCTIONED() etc.) would add an external call per use; local constants keep
+    // the checks cheap. The values are part of the specification proved here.
+    uint8 internal constant SANCTIONED = 1;
+    uint8 internal constant CASE_BLOCKED = 2;
+    uint8 internal constant CASE_FROZEN = 4;
+    uint8 internal constant STATUS_FROZEN = 8;
+    uint8 internal constant STATUS_BLOCKED = 16;
+    uint8 internal constant BLOCK_MASK = SANCTIONED | CASE_BLOCKED | STATUS_BLOCKED;
+
+    /// Read an account's state straight from storage: the packed `_acct` slot (0) plus the
+    /// `freezeCount` (4) and `blockCount` (5) slots, per `forge inspect storageLayout`. One atomic
+    /// read of the packed slot, no getter calls and no statusOf branching, so the symbolic path
+    /// count stays small. The effective status is derived from the flags exactly as statusOf does.
     function _a(address x) internal view returns (Acct memory r) {
-        r.bal = t.balanceOf(x);
-        r.held = t.heldOf(x);
-        r.st = t.statusOf(x);
+        uint256 w = uint256(vm.load(address(t), keccak256(abi.encode(x, uint256(0)))));
+        r.bal = w & type(uint112).max;
+        r.held = (w >> 112) & type(uint112).max;
+        r.fl = uint8(w >> 224);
+        r.ver = uint24(w >> 232);
+        r.fc = uint32(uint256(vm.load(address(t), keccak256(abi.encode(x, uint256(4))))));
+        r.bc = uint32(uint256(vm.load(address(t), keccak256(abi.encode(x, uint256(5))))));
+        r.st = r.fl & BLOCK_MASK != 0 ? 2 : r.fl != 0 ? 1 : 0;
     }
 
-    /// well-formed account: held <= balance, valid status (Invariant 2 hypothesis)
+    /// well-formed account (Invariant 2 hypothesis): uint112 bounds, held <= balance, and the
+    /// case flags coherent with the per-account restriction counters (the effective status is
+    /// derived from the flags by _a, so it is consistent by construction)
     function _wf(address x) internal view returns (bool) {
         Acct memory r = _a(x);
-        return r.held <= r.bal && r.st <= 2;
+        return r.held <= r.bal && r.bal <= type(uint112).max
+            && ((r.fl & CASE_FROZEN != 0) == (r.fc > 0))
+            && ((r.fl & CASE_BLOCKED != 0) == (r.bc > 0));
     }
 
     function _same(Acct memory x, Acct memory y) internal pure returns (bool) {
-        return x.bal == y.bal && x.held == y.held && x.st == y.st;
+        return x.bal == y.bal && x.held == y.held && x.st == y.st && x.fl == y.fl && x.ver == y.ver
+            && x.fc == y.fc && x.bc == y.bc;
     }
 
     /// frame condition on an arbitrary other hold record
@@ -202,12 +238,14 @@ contract HalmosProofs is SymTest, Test {
         if (!ok) return;
 
         assert(a != address(0)); // address 0 marks an absent record: a hold on it could never be undone
-        assert(h0a == address(0)); // a hold id is never reused while active
+        assert(amt > 0); // zero-amount holds are refused
+        assert(h0a == address(0)); // lifetime-unique id: never reused, even after retirement (tombstone)
         assert(amt <= a0.bal - a0.held); // only spendable value can be held
         (address h1a, uint96 h1v) = t.holds(id);
         assert(h1a == a && h1v == amt);
-        // Inv 2 bookkeeping: held increases by exactly the new hold
+        // Inv 2 bookkeeping: held increases by exactly the new hold; no restriction state moves
         assert(_a(a).held == a0.held + amt && _a(a).bal == a0.bal && _a(a).st == a0.st);
+        assert(_a(a).fl == a0.fl && _a(a).ver == a0.ver && _a(a).fc == a0.fc && _a(a).bc == a0.bc);
         assert(t.totalSupply() == s0);
         assert(_logged(2, keccak256(abi.encode(id, a, amt)), ev)); // Inv 6
         assert(_wf(a));
@@ -216,10 +254,12 @@ contract HalmosProofs is SymTest, Test {
         assert(_frameSame()); // no allowance or custody entry changes
     }
 
-    /// Hypothesis for hold-consuming actions: the hold is backed by the account's held amount.
+    /// Hypothesis for hold-consuming actions: the hold is ACTIVE (a retired tombstone with
+    /// amount 0 fails closed) and backed by the account's held amount.
     function _holdBacked(bytes32 id) internal view returns (address a, uint96 v) {
         (a, v) = t.holds(id);
         vm.assume(a != address(0));
+        vm.assume(v > 0);
         vm.assume(_wf(a));
         vm.assume(v <= t.heldOf(a));
     }
@@ -239,8 +279,8 @@ contract HalmosProofs is SymTest, Test {
         bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.releaseHold, (id, ev)));
         if (!ok) return;
 
-        (address h1a,) = t.holds(id);
-        assert(h1a == address(0));
+        (address h1a, uint96 h1v) = t.holds(id);
+        assert(h1a == a && h1v == 0); // permanent tombstone: the id can never be reused
         assert(_a(a).held == a0.held - v && _a(a).bal == a0.bal);
         assert(_logged(3, keccak256(abi.encode(id)), ev)); // Inv 6
         assert(_wf(a));
@@ -270,8 +310,8 @@ contract HalmosProofs is SymTest, Test {
         // Inv 1: only value under this hold is taken, and exactly that much leaves `held`
         assert(amt <= v);
         assert(_a(a).held == a0.held - amt);
-        (, uint96 v1) = t.holds(id);
-        assert(v1 == v - amt);
+        (address h1a, uint96 v1) = t.holds(id);
+        assert(h1a == a && v1 == v - amt); // the account is permanent, even at amount 0
         assert(t.isCustody(dest)); // only a designated custody account receives seized value
         assert(d0.st != 2);
         if (dest != a) {
@@ -304,8 +344,8 @@ contract HalmosProofs is SymTest, Test {
 
         assert(amt <= v); // Inv 1
         assert(_a(a).held == a0.held - amt && _a(a).bal == a0.bal - amt);
-        (, uint96 v1) = t.holds(id);
-        assert(v1 == v - amt);
+        (address h1a, uint96 v1) = t.holds(id);
+        assert(h1a == a && v1 == v - amt); // the account is permanent, even at amount 0
         assert(t.totalSupply() == s0 - amt); // Inv 4: supply falls by exactly the burn
         assert(_logged(5, keccak256(abi.encode(id, amt)), ev)); // Inv 6
         assert(_wf(a));
@@ -315,7 +355,7 @@ contract HalmosProofs is SymTest, Test {
     }
 
     // ============================================================ status, log (Inv 2, 6)
-    function check_setStatus(address a, uint8 s, bytes32 ev, address o, bytes32 id2) public {
+    function check_setStatus(address a, uint8 s, uint24 xv, bytes32 ev, address o, bytes32 id2) public {
         vm.assume(_wf(a) && o != a);
         Acct memory a0 = _a(a);
         Acct memory o0 = _a(o);
@@ -325,11 +365,19 @@ contract HalmosProofs is SymTest, Test {
         s0 = t.totalSupply();
 
         _framePick();
-        bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.setStatus, (a, s, t.statusVersionOf(a), ev)));
+        bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.setStatus, (a, s, xv, ev)));
         if (!ok) return;
 
         assert(s <= 2);
-        assert(_a(a).st == s && _a(a).bal == a0.bal && _a(a).held == a0.held);
+        // only the scalar status bits change; case and sanctions sources are orthogonal
+        uint8 fl1 = (a0.fl & ~(STATUS_FROZEN | STATUS_BLOCKED))
+            | (s == 1 ? STATUS_FROZEN : s == 2 ? STATUS_BLOCKED : 0);
+        assert(_a(a).fl == fl1 && _a(a).bal == a0.bal && _a(a).held == a0.held);
+        assert(_a(a).fc == a0.fc && _a(a).bc == a0.bc);
+        // statusVersion bumps exactly when the flags change (checked, monotone)
+        assert(_a(a).ver == uint256(a0.ver) + (fl1 != a0.fl ? 1 : 0));
+        // permissive transitions must carry the reviewed version: stale ones fail closed
+        if (s <= a0.st) assert(xv == a0.ver);
         // Inv 6: exactly one chained entry, with the specified hash
         assert(t.logCount() == c0 + 1);
         assert(t.logHead() == keccak256(abi.encode(h0, c0, uint8(1), keccak256(abi.encode(a, s)), ev)));
@@ -361,11 +409,18 @@ contract HalmosProofs is SymTest, Test {
         bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.blockBatch, (xs, ev)));
         if (!ok) return;
 
+        // the version bumps once per occurrence in the batch (a duplicated address is bumped twice)
+        uint256 dup = (two && x1 == x0) ? 1 : 0;
         assert(t.statusOf(x0) == 2);
         assert(_a(x0).bal == a0.bal && _a(x0).held == a0.held);
+        // only the SANCTIONED bit is added; every other source stays
+        assert(_a(x0).fl == (a0.fl | SANCTIONED) && _a(x0).ver == uint256(a0.ver) + 1 + dup);
+        assert(_a(x0).fc == a0.fc && _a(x0).bc == a0.bc);
         if (two) {
             assert(t.statusOf(x1) == 2);
             assert(_a(x1).bal == a1.bal && _a(x1).held == a1.held);
+            assert(_a(x1).fl == (a1.fl | SANCTIONED) && _a(x1).ver == uint256(a1.ver) + 1 + dup);
+            assert(_a(x1).fc == a1.fc && _a(x1).bc == a1.bc);
         } else if (x1 != x0) {
             assert(_same(_a(x1), a1));
         }
@@ -374,6 +429,128 @@ contract HalmosProofs is SymTest, Test {
         assert(_wf(x0) && _wf(x1));
         assert(_same(_a(o), o0));
         assert(_holdSnap(id2) == q0);
+        assert(_frameSame()); // no allowance or custody entry changes
+    }
+
+    // ============================================================ identified restrictions (CO-4, R2-2)
+    uint256 internal rq0; // snapshot of an unrelated restriction record
+
+    /// frame condition on an arbitrary other restriction record
+    function _restrictSnap(bytes32 id2) internal view returns (uint256) {
+        (address a, uint8 level, bool active) = t.restrictions(id2);
+        return (uint256(uint160(a)) << 16) | (uint256(level) << 8) | (active ? 1 : 0); // injective
+    }
+
+    /// placeRestriction creates a fresh identified record, increments exactly its own counter,
+    /// sets exactly its own flag bit, bumps statusVersion, and never reuses a retired id.
+    function check_placeRestriction(bytes32 id, address a, uint8 level, bytes32 ev, address o, bytes32 id2) public {
+        vm.assume(id2 != id);
+        vm.assume(_wf(a) && o != a);
+        Acct memory a0 = _a(a);
+        Acct memory o0 = _a(o);
+        q0 = _holdSnap(id2);
+        rq0 = _restrictSnap(id2);
+        (address r0a,,) = t.restrictions(id);
+        s0 = t.totalSupply();
+        c0 = t.logCount();
+        hd0 = t.logHead();
+
+        _framePick();
+        bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.placeRestriction, (id, a, level, ev)));
+        if (!ok) return;
+
+        assert(a != address(0));
+        assert(level == 1 || level == 2);
+        assert(r0a == address(0)); // lifetime-unique id: retired tombstones are never reused
+        (address r1a, uint8 r1l, bool r1act) = t.restrictions(id);
+        assert(r1a == a && r1l == level && r1act);
+        if (level == 1) {
+            assert(_a(a).fc == uint256(a0.fc) + 1 && _a(a).bc == a0.bc);
+            assert(_a(a).fl == (a0.fl | CASE_FROZEN));
+        } else {
+            assert(_a(a).bc == uint256(a0.bc) + 1 && _a(a).fc == a0.fc);
+            assert(_a(a).fl == (a0.fl | CASE_BLOCKED));
+        }
+        assert(_a(a).ver == uint256(a0.ver) + 1); // monotone, checked
+        assert(_a(a).bal == a0.bal && _a(a).held == a0.held);
+        assert(t.totalSupply() == s0);
+        assert(_logged(9, keccak256(abi.encode(id, a, level)), ev)); // Inv 6
+        assert(_wf(a));
+        assert(_same(_a(o), o0));
+        assert(_holdSnap(id2) == q0);
+        assert(_restrictSnap(id2) == rq0); // no other restriction record changes
+        assert(_frameSame()); // no allowance or custody entry changes
+    }
+
+    /// liftRestriction retires exactly its own record (permanent tombstone), decrements exactly
+    /// its own counter, clears the flag bit only when the counter reaches zero, and must carry
+    /// the reviewed statusVersion.
+    function check_liftRestriction(bytes32 id, uint24 xv, bytes32 ev, address o, bytes32 id2) public {
+        vm.assume(id2 != id);
+        (address a, uint8 level, bool active) = t.restrictions(id);
+        vm.assume(active && a != address(0));
+        vm.assume(_wf(a) && o != a);
+        Acct memory a0 = _a(a);
+        Acct memory o0 = _a(o);
+        q0 = _holdSnap(id2);
+        rq0 = _restrictSnap(id2);
+        s0 = t.totalSupply();
+        c0 = t.logCount();
+        hd0 = t.logHead();
+
+        _framePick();
+        bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.liftRestriction, (id, xv, ev)));
+        if (!ok) return;
+
+        assert(xv == a0.ver); // anti-stale: a lift reviewed at an old version fails closed
+        (address r1a, uint8 r1l, bool r1act) = t.restrictions(id);
+        assert(r1a == a && r1l == level && !r1act); // tombstone: account and level stay, id never reused
+        if (level == 1) {
+            assert(_a(a).fc == uint256(a0.fc) - 1 && _a(a).bc == a0.bc);
+            assert(_a(a).fl == (a0.fc == 1 ? a0.fl & ~CASE_FROZEN : a0.fl));
+        } else {
+            assert(_a(a).bc == uint256(a0.bc) - 1 && _a(a).fc == a0.fc);
+            assert(_a(a).fl == (a0.bc == 1 ? a0.fl & ~CASE_BLOCKED : a0.fl));
+        }
+        assert(_a(a).ver == uint256(a0.ver) + 1);
+        assert(_a(a).bal == a0.bal && _a(a).held == a0.held);
+        assert(t.totalSupply() == s0);
+        assert(_logged(10, keccak256(abi.encode(id)), ev)); // Inv 6
+        assert(_wf(a));
+        assert(_same(_a(o), o0));
+        assert(_holdSnap(id2) == q0);
+        assert(_restrictSnap(id2) == rq0); // no other restriction record changes
+        assert(_frameSame()); // no allowance or custody entry changes
+    }
+
+    /// unblockSanctions clears only the SANCTIONED bit, preserves every other restriction
+    /// source, bumps statusVersion, and must carry the reviewed version.
+    function check_unblockSanctions(address a, uint24 xv, bytes32 ev, address o, bytes32 id2) public {
+        vm.assume(_wf(a) && o != a);
+        Acct memory a0 = _a(a);
+        Acct memory o0 = _a(o);
+        q0 = _holdSnap(id2);
+        rq0 = _restrictSnap(id2);
+        s0 = t.totalSupply();
+        c0 = t.logCount();
+        hd0 = t.logHead();
+
+        _framePick();
+        bool ok = _call(AUTH, abi.encodeCall(EnforcedToken.unblockSanctions, (a, xv, ev)));
+        if (!ok) return;
+
+        assert(a0.fl & SANCTIONED != 0); // delisting an unlisted address fails closed
+        assert(xv == a0.ver); // anti-stale
+        assert(_a(a).fl == (a0.fl & ~SANCTIONED));
+        assert(_a(a).fc == a0.fc && _a(a).bc == a0.bc);
+        assert(_a(a).ver == uint256(a0.ver) + 1);
+        assert(_a(a).bal == a0.bal && _a(a).held == a0.held);
+        assert(t.totalSupply() == s0);
+        assert(_logged(11, keccak256(abi.encode(a)), ev)); // Inv 6
+        assert(_wf(a));
+        assert(_same(_a(o), o0));
+        assert(_holdSnap(id2) == q0);
+        assert(_restrictSnap(id2) == rq0); // no restriction record changes
         assert(_frameSame()); // no allowance or custody entry changes
     }
 
@@ -442,7 +619,13 @@ contract HalmosProofs is SymTest, Test {
         else if (sel == EnforcedToken.seize.selector) data = abi.encodeCall(EnforcedToken.seize, (id, amt, a, ev));
         else if (sel == EnforcedToken.burnFromHold.selector) data = abi.encodeCall(EnforcedToken.burnFromHold, (id, amt, ev));
         else if (sel == EnforcedToken.blockBatch.selector) data = abi.encodeCall(EnforcedToken.blockBatch, (_one(a), ev));
-        else if (sel == EnforcedToken.setCustody.selector) data = abi.encodeCall(EnforcedToken.setCustody, (a, s == 0, ev));
+        else if (sel == EnforcedToken.placeRestriction.selector) {
+            data = abi.encodeCall(EnforcedToken.placeRestriction, (id, a, s, ev));
+        } else if (sel == EnforcedToken.liftRestriction.selector) {
+            data = abi.encodeCall(EnforcedToken.liftRestriction, (id, 0, ev));
+        } else if (sel == EnforcedToken.unblockSanctions.selector) {
+            data = abi.encodeCall(EnforcedToken.unblockSanctions, (a, 0, ev));
+        } else if (sel == EnforcedToken.setCustody.selector) data = abi.encodeCall(EnforcedToken.setCustody, (a, s == 0, ev));
         else return;
         assert(!_call(caller, data));
     }

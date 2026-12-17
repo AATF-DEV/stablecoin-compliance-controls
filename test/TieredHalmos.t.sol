@@ -42,9 +42,21 @@ contract Sink {
 ///       never adds a custody account, never queues, and only runs with at least M_r approvals
 ///       and within the restriction budget, which is charged one unit per restrained account (one
 ///       per address of a blockBatch); the approvers cover at least rolesR distinct roles.
-///   T2  The fast tier rejects every other target and every non-restrictive selector.
-///   T3  Queuing needs at least M_i approvals covering at least rolesI distinct roles, and sets
-///       eta = now + delay.
+///       `check_fastOnlyRestricts`, `check_fastPlaceRestriction`, `check_fastRejectsOthers`,
+///       `check_nonceIsolation`, `check_queue`, and `check_cancel` all verify over
+///       k in {1, 2, 3} signatures; `check_fastBridgeLimits` remains at k = 2 (unchanged from
+///       v1.0.0 due to bridge rate-limit arithmetic, with k in {1, 2, 3} quorum logic shared and
+///       covered across all other checks). (`blockBatch` bounded to 1 or 2 addresses; policy
+///       membership initialized with 3 symbolic signer slots and 1 guardian slot.)
+///   T2  The fast tier rejects every other target and every non-restrictive selector (including
+///       the permissive liftRestriction and unblockSanctions; placeRestriction is restrictive).
+///       `check_fastPlaceRestriction` and `check_fastPlaceRestrictionAccepts` verify both
+///       post-state safety and legitimate-operation availability at the authority level.
+///   T3  Queuing needs at least M_i approvals covering at least rolesI distinct roles, sets
+///       eta = now + delay, and never consumes the fast nonce. k in {1, 2, 3}.
+///   Nonce isolation (R2-4): check_nonceIsolation proves over arbitrary symbolic storage
+///       that for k in {1, 2, 3}, a fast-tier execute consumes only fastNonce and a slow-tier
+///       queue consumes only slowNonce.
 ///   T4  A queued action executes once, only in [eta, eta + GRACE].
 ///   T5  A cancelled action can never execute; cancelling needs the guardian quorum.
 ///   T6  Seized plus burned value never exceeds the per-epoch value budget, whatever the target
@@ -134,6 +146,46 @@ contract TieredProofs is SymTest, Test {
         return (uint256(uint160(h)) << 96) | v;
     }
 
+    // restriction-source bits (mirror EnforcedToken). Token state is read straight from the packed
+    // `_acct` slot (0, per forge inspect storageLayout) with vm.load instead of the view getters:
+    // statusOf derives the status from the flags with branching, and calling it repeatedly explodes
+    // the symbolic path count on the packed-nonce contract. Direct reads keep the checks tractable
+    // (the same technique as HalmosProofs._a); they observe the same symbolic storage the contract reads.
+    uint8 internal constant SANCTIONED = 1;
+    uint8 internal constant CASE_BLOCKED = 2;
+    uint8 internal constant STATUS_BLOCKED = 16;
+    uint8 internal constant BLOCK_MASK = SANCTIONED | CASE_BLOCKED | STATUS_BLOCKED;
+
+    function _acctWord(address x) internal view returns (uint256) {
+        return uint256(vm.load(address(t), keccak256(abi.encode(x, uint256(0)))));
+    }
+
+    function _status(address x) internal view returns (uint8) {
+        uint8 fl = uint8(_acctWord(x) >> 224);
+        return fl & BLOCK_MASK != 0 ? 2 : fl != 0 ? 1 : 0;
+    }
+
+    function _held(address x) internal view returns (uint256) {
+        return (_acctWord(x) >> 112) & type(uint112).max;
+    }
+
+    function _bal(address x) internal view returns (uint256) {
+        return _acctWord(x) & type(uint112).max;
+    }
+
+    function _fl(address x) internal view returns (uint8) {
+        return uint8(_acctWord(x) >> 224);
+    }
+
+    function _ver(address x) internal view returns (uint24) {
+        return uint24(_acctWord(x) >> 232);
+    }
+
+    function _restrictSnap(bytes32 rid) internal view returns (uint256) {
+        (address ra, uint8 rl, bool ract) = t.restrictions(rid);
+        return (uint256(uint160(ra)) << 16) | (uint256(rl) << 8) | (ract ? 1 : 0);
+    }
+
     function _mR() internal view returns (uint256 m) {
         (m,,,,,,,,) = a.policy();
     }
@@ -201,12 +253,25 @@ contract TieredProofs is SymTest, Test {
         if (which == 4) return abi.encodeCall(EnforcedToken.releaseHold, (hid, ev));
         if (which == 5) return abi.encodeCall(EnforcedToken.seize, (hid, amt, dest, ev));
         if (which == 6) return abi.encodeCall(EnforcedToken.burnFromHold, (hid, amt, ev));
-        return abi.encodeCall(EnforcedToken.setCustody, (x, s == 0, ev)); // add (s == 0) or remove
+        if (which == 7) return abi.encodeCall(EnforcedToken.setCustody, (x, s == 0, ev)); // add (s == 0) or remove
+        return abi.encodeCall(EnforcedToken.placeRestriction, (hid, x, s, ev)); // which == 8
     }
 
     // ============================================================ T1: the fast tier only restricts
     bytes32 id2; // an arbitrary existing hold record
     bytes32 qid; // an arbitrary queue slot
+    uint256 sln0; // pre-state slow nonce (fast-tier frame)
+    uint256 fan0; // pre-state fast nonce (slow-tier frame)
+    uint256 fc0;
+    uint256 bc0;
+    uint256 xw0;
+    uint256 ow0;
+    uint256 ofc0;
+    uint256 obc0;
+    uint256 rs0;
+    uint256 c0;
+    bytes32 hd0;
+    address r0a;
 
     function _fastDataSym(uint8 which, address x, address y) internal returns (bytes memory) {
         return _fastData(
@@ -221,21 +286,25 @@ contract TieredProofs is SymTest, Test {
         );
     }
 
+    /// which in {0, ..., 8} covers every fast-tier selector routed via `_fastData` (plus
+    /// slow-only hold actions 4..6 as negative controls) over the full k in {1, 2, 3} signature
+    /// domain. Bridge-limit downgrades are proved in `check_fastBridgeLimits`, and all remaining
+    /// targets/selectors fail closed in `check_fastRejectsOthers` (T2).
     function check_fastOnlyRestricts(uint8 which, address x, address y, uint8 k, address o) public {
         vm.assume(a.token() == address(t));
-        vm.assume(which <= 7 && k >= 1 && k <= 3);
-        vm.assume(t.statusOf(x) <= 2 && t.statusOf(y) <= 2 && t.statusOf(o) <= 2); // well-formed statuses
+        vm.assume(which <= 8 && k >= 1 && k <= 3);
         bytes memory data = _fastDataSym(which, x, y);
         id2 = svm.createBytes32("id2");
         qid = svm.createBytes32("qid");
 
-        st0 = t.statusOf(o);
-        held0 = t.heldOf(o);
-        bal0 = t.balanceOf(o);
+        st0 = _status(o);
+        held0 = _held(o);
+        bal0 = _bal(o);
         s0 = t.totalSupply();
         q0 = _holdSnap(id2);
         qe0 = a.eta(qid);
         n0 = a.fastNonce();
+        sln0 = a.slowNonce();
         mmax0 = t.mintingMaxLimitOf(o);
         bmax0 = t.burningMaxLimitOf(o);
         cust0 = t.isCustody(o);
@@ -251,32 +320,191 @@ contract TieredProofs is SymTest, Test {
         );
         if (!ok) return;
 
-        assert(which <= 3 || which == 7); // release, seize and burn never pass the fast tier
+        assert(which <= 3 || which == 7 || which == 8); // release, seize and burn never pass the fast tier
         assert(cust0 || !t.isCustody(o)); // no seizure destination is ever added
         assert(t.mintingMaxLimitOf(o) == mmax0 && t.burningMaxLimitOf(o) == bmax0); // limits untouched
-        assert(t.statusOf(o) >= st0); // restriction only goes up
-        assert(t.heldOf(o) >= held0); // nothing is released or debited
-        assert(t.balanceOf(o) == bal0); // no value moves
+        assert(_status(o) >= st0); // restriction only goes up
+        assert(_held(o) >= held0); // nothing is released or debited
+        assert(_bal(o) == bal0); // no value moves
         assert(t.totalSupply() == s0);
         if (q0 >> 96 != 0) assert(_holdSnap(id2) == q0); // existing holds untouched
         assert(a.eta(qid) == qe0); // nothing queued or dequeued
         assert(a.fastNonce() == n0 + 1);
+        assert(a.slowNonce() == sln0);
         assert(k >= _mR());
         assert(_distinctRoles(k) >= rq0); // the approvers cover at least rolesR roles
         (uint256 rb,) = _budgets();
         (uint256 ru,) = _used();
         assert(ru <= rb);
-        // every restrained account is charged: setStatus and placeHold count one account,
-        // blockBatch one per address (the budget counter is reset at an epoch boundary)
+        // every restrained account is charged: setStatus, placeHold and placeRestriction count one
+        // account, blockBatch one per address (the budget counter is reset at an epoch boundary)
         uint256 w = which == 2 ? 2 : 1;
         uint256 e = block.timestamp / _epoch();
         assert(ru == (ei0 == e ? ru0 + w : w));
     }
 
+    /// Authority-level proof for `placeRestriction` across k in {1, 2, 3}: verifies quorum,
+    /// role coverage, budget debit, nonce isolation, flag preservation across overlapping sources,
+    /// tombstone uniqueness, statusVersion bump, log extension, and unrelated-account/record frames.
+    function check_fastPlaceRestriction(bytes32 rid, address x, uint8 level, bytes32 ev, uint8 k, address o) public {
+        vm.assume(a.token() == address(t));
+        bytes32 rid2 = svm.createBytes32("rid2");
+        vm.assume(k >= 1 && k <= 3 && o != x && rid2 != rid);
+        qid = svm.createBytes32("qid");
+
+        n0 = a.fastNonce();
+        sln0 = a.slowNonce();
+        qe0 = a.eta(qid);
+        rq0 = _rolesR();
+        {
+            (uint64 e64, uint32 r32,) = a.usage();
+            (ei0, ru0) = (e64, r32);
+        }
+
+        xw0 = _acctWord(x);
+        fc0 = t.freezeCount(x);
+        bc0 = t.blockCount(x);
+        ow0 = _acctWord(o);
+        ofc0 = t.freezeCount(o);
+        obc0 = t.blockCount(o);
+        (r0a,,) = t.restrictions(rid);
+        rs0 = _restrictSnap(rid2);
+        s0 = t.totalSupply();
+        c0 = t.logCount();
+        hd0 = t.logHead();
+
+        {
+            bytes memory data = abi.encodeCall(EnforcedToken.placeRestriction, (rid, x, level, ev));
+            (bool ok,) = address(a).call(
+                abi.encodeCall(
+                    TieredAuthority.execute,
+                    (address(t), data, svm.createBytes32("ev2"), svm.createUint256("deadline"), _sigs(k))
+                )
+            );
+            if (!ok) return;
+        }
+
+        // Authority-level assertions
+        assert(k >= _mR());
+        assert(_distinctRoles(k) >= rq0);
+        assert(a.fastNonce() == n0 + 1);
+        assert(a.slowNonce() == sln0);
+        assert(a.eta(qid) == qe0);
+        {
+            (uint256 rb,) = _budgets();
+            (uint256 ru,) = _used();
+            assert(ru <= rb);
+            uint256 e = block.timestamp / _epoch();
+            assert(ru == (ei0 == e ? ru0 + 1 : 1));
+        }
+
+        // Token-level post-state assertions (direct authority execution)
+        assert(x != address(0));
+        assert(level == 1 || level == 2);
+        assert(r0a == address(0));
+        {
+            (address r1a, uint8 r1l, bool r1act) = t.restrictions(rid);
+            assert(r1a == x && r1l == level && r1act);
+        }
+
+        if (level == 1) {
+            assert(t.freezeCount(x) == fc0 + 1 && t.blockCount(x) == bc0);
+            assert(_fl(x) == (uint8(xw0 >> 224) | 4)); // CASE_FROZEN = 4; existing bits stay active
+        } else {
+            assert(t.blockCount(x) == bc0 + 1 && t.freezeCount(x) == fc0);
+            assert(_fl(x) == (uint8(xw0 >> 224) | CASE_BLOCKED));
+        }
+        assert(_ver(x) == uint256(uint24(xw0 >> 232)) + 1);
+        assert(_bal(x) == (xw0 & type(uint112).max) && _held(x) == ((xw0 >> 112) & type(uint112).max));
+        assert(t.totalSupply() == s0);
+        assert(t.logCount() == c0 + 1);
+        assert(t.logHead() == keccak256(abi.encode(hd0, c0, uint8(9), keccak256(abi.encode(rid, x, level)), ev)));
+
+        // Frame conditions
+        assert(_acctWord(o) == ow0 && t.freezeCount(o) == ofc0 && t.blockCount(o) == obc0);
+        assert(_restrictSnap(rid2) == rs0);
+    }
+
+    /// Legitimate-operation availability proof (M09): whenever independent authority, quorum,
+    /// budget, nonce, and token preconditions hold for `placeRestriction`, fast-tier execution MUST
+    /// succeed (`ok == true`) rather than unexpectedly rejecting a valid restrictive action. Never
+    /// calls `restrictiveWeight` in preconditions to avoid circular specification.
+    function check_fastPlaceRestrictionAccepts(bytes32 rid, address x, uint8 level, bytes32 ev, uint8 k) public {
+        vm.assume(a.token() == address(t) && t.authority() == address(a));
+        uint256 deadline = svm.createUint256("deadline");
+        vm.assume(block.timestamp <= deadline);
+        n0 = a.fastNonce();
+        vm.assume(n0 < type(uint128).max);
+        sln0 = a.slowNonce();
+
+        // Independent quorum, role, and epoch-budget preconditions for k in {1, 2, 3}
+        {
+            (uint8 mR,, uint8 rolesR,,,, uint32 epoch, uint32 rb, uint96 vb) = a.policy();
+            vm.assume(k >= 1 && k <= 3 && mR >= 1 && k >= mR && epoch > 0);
+            address s0a = a.fakeRec(0);
+            (bool act0, uint8 r0,) = a.signers(s0a);
+            vm.assume(s0a != address(0) && act0 && r0 < 8);
+            address last = s0a;
+            if (k >= 2) {
+                address s1a = a.fakeRec(1);
+                (bool act1, uint8 r1,) = a.signers(s1a);
+                vm.assume(s1a > last && act1 && r1 < 8);
+                last = s1a;
+            }
+            if (k == 3) {
+                address s2a = a.fakeRec(2);
+                (bool act2, uint8 r2,) = a.signers(s2a);
+                vm.assume(s2a > last && act2 && r2 < 8);
+            }
+            vm.assume(_distinctRoles(k) >= rolesR);
+
+            (uint64 ue0, uint32 uru0, uint96 vu0) = a.usage();
+            uint64 curE = uint64(block.timestamp / epoch);
+            if (ue0 == curE) {
+                vm.assume(uint256(uru0) + 1 <= rb && vu0 <= vb);
+            } else {
+                vm.assume(rb >= 1);
+            }
+        }
+
+        // Independent token preconditions for EnforcedToken.placeRestriction
+        vm.assume(x != address(0) && (level == 1 || level == 2));
+        (address curRa,,) = t.restrictions(rid);
+        vm.assume(curRa == address(0));
+        if (level == 1) {
+            vm.assume(t.freezeCount(x) < type(uint32).max);
+        } else {
+            vm.assume(t.blockCount(x) < type(uint32).max);
+        }
+        uint24 ver0 = _ver(x);
+        vm.assume(ver0 < type(uint24).max);
+        vm.assume(t.logCount() < type(uint256).max);
+
+        (bool ok,) = address(a).call(
+            abi.encodeCall(
+                TieredAuthority.execute,
+                (
+                    address(t),
+                    abi.encodeCall(EnforcedToken.placeRestriction, (rid, x, level, ev)),
+                    svm.createBytes32("ev2"),
+                    deadline,
+                    _sigs(k)
+                )
+            )
+        );
+        assert(ok);
+        (address r1a, uint8 r1l, bool r1act) = t.restrictions(rid);
+        assert(r1a == x && r1l == level && r1act);
+        assert(a.fastNonce() == n0 + 1 && a.slowNonce() == sln0);
+        assert(_ver(x) == uint256(ver0) + 1);
+    }
+
     /// T1 for bridge limits: through the fast tier a limit can only be lowered (e.g. to shut a
     /// compromised bridge), never raised; no status, hold, balance or supply changes. The number
-    /// of signatures is fixed at 2 here (the quorum itself is covered by check_fastOnlyRestricts
-    /// for every k), which keeps the limit arithmetic tractable.
+    /// of signatures remains fixed at k = 2 (unchanged from v1.0.0) to keep the rate-limit
+    /// arithmetic tractable; k in {1, 2, 3} quorum coverage is verified across
+    /// `check_fastOnlyRestricts`, `check_fastPlaceRestriction`, `check_fastRejectsOthers`,
+    /// `check_nonceIsolation`, and `check_queue`.
     function check_fastBridgeLimits(address bridge, address o) public {
         vm.assume(a.token() == address(t));
         bytes memory data = abi.encodeCall(
@@ -291,9 +519,9 @@ contract TieredProofs is SymTest, Test {
         );
         mmax0 = t.mintingMaxLimitOf(o);
         bmax0 = t.burningMaxLimitOf(o);
-        st0 = t.statusOf(o);
-        held0 = t.heldOf(o);
-        bal0 = t.balanceOf(o);
+        st0 = _status(o);
+        held0 = _held(o);
+        bal0 = _bal(o);
         s0 = t.totalSupply();
         (bool ok,) = address(a).call(
             abi.encodeCall(
@@ -303,20 +531,54 @@ contract TieredProofs is SymTest, Test {
         );
         if (!ok) return;
         assert(t.mintingMaxLimitOf(o) <= mmax0 && t.burningMaxLimitOf(o) <= bmax0);
-        assert(t.statusOf(o) == st0 && t.heldOf(o) == held0 && t.balanceOf(o) == bal0 && t.totalSupply() == s0);
+        assert(_status(o) == st0 && _held(o) == held0 && _bal(o) == bal0 && t.totalSupply() == s0);
     }
 
     // ============================================================ T2: fast tier fails closed
     function check_fastRejectsOthers(address target, bytes4 sel, bytes32 w1, bytes32 w2, bytes32 ev, uint8 k) public {
         vm.assume(k >= 1 && k <= 3);
         bool restrictiveSel = sel == EnforcedToken.setStatus.selector || sel == EnforcedToken.blockBatch.selector
-            || sel == EnforcedToken.placeHold.selector || sel == BridgedEnforcedToken.setLimits.selector
-            || sel == EnforcedToken.setCustody.selector;
+            || sel == EnforcedToken.placeHold.selector || sel == EnforcedToken.placeRestriction.selector
+            || sel == BridgedEnforcedToken.setLimits.selector || sel == EnforcedToken.setCustody.selector;
+        // liftRestriction and unblockSanctions are permissive: NOT restrictiveSel, so on the bound
+        // token they are included here and must be rejected (weight 0, fail closed)
         vm.assume(target != a.token() || !restrictiveSel);
         bytes memory data = abi.encodePacked(sel, w1, w2, ev);
         (bool ok,) =
             address(a).call(abi.encodeCall(TieredAuthority.execute, (target, data, ev, type(uint256).max, _sigs(k))));
         assert(!ok);
+    }
+
+    // ============================================================ nonce isolation (R2-4 / T03)
+    /// Fast-tier execution consumes only fastNonce; slow-tier queuing consumes only slowNonce, so
+    /// adversarial fast-tier spending can never invalidate a signed but unsubmitted slow-tier
+    /// recovery. Proved over arbitrary symbolic pre-state via additive fast/slow branching across
+    /// k in {1, 2, 3}.
+    function check_nonceIsolation(bool doQueue, address x, uint8 s, bytes32 ev, uint256 deadline, uint256 ts, uint8 k)
+        public
+    {
+        vm.assume(a.token() == address(t));
+        vm.assume(k >= 1 && k <= 3);
+        vm.warp(ts);
+        n0 = a.fastNonce();
+        sln0 = a.slowNonce();
+        if (!doQueue) {
+            bytes memory fdata = abi.encodeCall(EnforcedToken.setStatus, (x, s, 0, ev));
+            (bool ok,) =
+                address(a).call(abi.encodeCall(TieredAuthority.execute, (address(t), fdata, ev, deadline, _sigs(k))));
+            if (ok) {
+                assert(a.fastNonce() == n0 + 1);
+                assert(a.slowNonce() == sln0); // fast execution never consumes the slow nonce
+            }
+        } else {
+            bytes memory qdata = abi.encodePacked(ev);
+            (bool ok2,) =
+                address(a).call(abi.encodeCall(TieredAuthority.queue, (address(sink), qdata, ev, deadline, _sigs(k))));
+            if (ok2) {
+                assert(a.slowNonce() == sln0 + 1);
+                assert(a.fastNonce() == n0); // queuing never consumes the fast nonce
+            }
+        }
     }
 
     // ============================================================ T3: queuing
@@ -325,6 +587,7 @@ contract TieredProofs is SymTest, Test {
         vm.warp(ts);
         bytes memory data = abi.encodePacked(w);
         n0 = a.slowNonce();
+        fan0 = a.fastNonce();
         bytes32 id = a.digest(address(sink), data, ev, n0, deadline);
         (bool ok,) = address(a).call(abi.encodeCall(TieredAuthority.queue, (address(sink), data, ev, deadline, _sigs(k))));
         if (!ok) return;
@@ -332,6 +595,7 @@ contract TieredProofs is SymTest, Test {
         assert(_distinctRoles(k) >= _rolesI()); // the approvers cover at least rolesI roles
         assert(a.eta(id) == ts + _delay());
         assert(a.slowNonce() == n0 + 1);
+        assert(a.fastNonce() == fan0); // nonce isolation: queuing never consumes the fast nonce
     }
 
     // ============================================================ T4: execution window, once

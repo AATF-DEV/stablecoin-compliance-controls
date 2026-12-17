@@ -15,8 +15,11 @@ import {BridgedEnforcedToken} from "../src/BridgedEnforcedToken.sol";
 ///       a bridge other than the holder spends exactly `amt` of the holder's finite allowance.
 ///   B2  bridge-in (`mint` by a non-minter) only by an allow-listed, non-blocked bridge within its
 ///       minting limit and never to a BLOCKED account; supply rises by exactly the amount.
-///   B3  limits change only through the authority; each change sets both maxima, keeps the
-///       available value within them, and appends exactly the specified log entry.
+///   B3  limits change only through the authority; each change sets both maxima (uint112-bounded),
+///       keeps the available value within them, bumps the bridge version exactly once, and
+///       appends exactly the specified log entry. A raise must carry the reviewed version, so a
+///       stale queued raise can never reopen a bridge after an emergency cut; any other bridge's
+///       limits and version are untouched.
 /// Adds read-only access to the stored limit fields; no behaviour is changed.
 contract BridgedHarness is BridgedEnforcedToken {
     constructor(address authority_) BridgedEnforcedToken(authority_, new address[](0)) {}
@@ -34,6 +37,12 @@ contract BridgedHarness is BridgedEnforcedToken {
 
 contract BridgedProofs is HalmosProofs {
     uint256 internal lim0;
+    uint256 internal v0; // pre-state version of the bridge whose limits change
+    uint256 internal mm0; // its pre-state minting maximum
+    uint256 internal bm0; // its pre-state burning maximum
+    uint256 internal om0; // pre-state limits and version of an arbitrary other bridge
+    uint256 internal ob0;
+    uint256 internal ov0;
 
     function setUp() public override {
         t = new BridgedHarness(AUTH); // minter = this
@@ -78,6 +87,7 @@ contract BridgedProofs is HalmosProofs {
         assert(u0.st == 0); // FROZEN and BLOCKED holders cannot bridge out (Inv 3)
         assert(amt <= u0.bal - u0.held); // held value cannot leave (Inv 2)
         assert(_a(user).bal == u0.bal - amt && _a(user).held == u0.held && _a(user).st == u0.st);
+        assert(_a(user).fl == u0.fl && _a(user).ver == u0.ver); // no restriction state moves
         assert(t.totalSupply() == s0 - amt); // Inv 4: supply falls with the balance
         (, uint256 cur, uint256 ts) = _bt().rawBurning(bridge);
         assert(cur == lim0 - amt && ts == uint32(block.timestamp)); // the limit is consumed
@@ -112,6 +122,7 @@ contract BridgedProofs is HalmosProofs {
         assert(bst0 != 2); // a BLOCKED bridge cannot mint
         assert(t0.st != 2); // never to a BLOCKED account
         assert(_a(to).bal == t0.bal + amt && _a(to).held == t0.held && _a(to).st == t0.st);
+        assert(_a(to).fl == t0.fl && _a(to).ver == t0.ver); // no restriction state moves
         assert(t.totalSupply() == s0 + amt);
         (, uint256 cur, uint256 ts) = _bt().rawMinting(bridge);
         assert(cur == lim0 - amt && ts == uint32(block.timestamp)); // the limit is consumed
@@ -123,25 +134,41 @@ contract BridgedProofs is HalmosProofs {
     }
 
     // ============================================================ B3: limits
-    function check_setLimits(address caller, address bridge, uint256 m, uint256 u, bytes32 ev, address o) public {
+    function check_setLimits(address caller, address bridge, uint256 m, uint256 u, uint256 xv, bytes32 ev, address o)
+        public
+    {
         Acct memory o0 = _a(o);
         s0 = t.totalSupply();
         c0 = t.logCount();
         bytes32 h0 = t.logHead();
+        v0 = _bt().bridgeVersionOf(bridge);
+        mm0 = _bt().mintingMaxLimitOf(bridge);
+        bm0 = _bt().burningMaxLimitOf(bridge);
+        om0 = _bt().mintingMaxLimitOf(o);
+        ob0 = _bt().burningMaxLimitOf(o);
+        ov0 = _bt().bridgeVersionOf(o);
         _framePick();
-        bool ok = _call(
-            caller, abi.encodeCall(BridgedEnforcedToken.setLimits, (bridge, m, u, _bt().bridgeVersionOf(bridge), ev))
-        );
+        bool ok = _call(caller, abi.encodeCall(BridgedEnforcedToken.setLimits, (bridge, m, u, xv, ev)));
         if (!ok) return;
         assert(caller == AUTH);
+        assert(m <= type(uint112).max && u <= type(uint112).max); // uint112 bounds, symmetric
         assert(_bt().mintingMaxLimitOf(bridge) == m && _bt().burningMaxLimitOf(bridge) == u);
         (, uint256 mc,) = _bt().rawMinting(bridge);
         (, uint256 bc,) = _bt().rawBurning(bridge);
         assert(mc <= m && bc <= u); // available value stays within the new maxima
+        assert(_bt().bridgeVersionOf(bridge) == v0 + 1); // every change bumps the version exactly once
+        // a raise is permissive: it must carry the reviewed version, so a stale queued raise
+        // can never reopen a bridge after an emergency fast-tier cut
+        if (m > mm0 || u > bm0) assert(xv == v0);
         assert(t.logCount() == c0 + 1);
         assert(t.logHead() == keccak256(abi.encode(h0, c0, uint8(7), keccak256(abi.encode(bridge, m, u)), ev)));
         assert(t.totalSupply() == s0);
         assert(_same(_a(o), o0));
+        if (o != bridge) {
+            // no other bridge's limits or version change
+            assert(_bt().mintingMaxLimitOf(o) == om0 && _bt().burningMaxLimitOf(o) == ob0);
+            assert(_bt().bridgeVersionOf(o) == ov0);
+        }
         assert(_frameSame()); // no allowance or custody entry changes
     }
 }

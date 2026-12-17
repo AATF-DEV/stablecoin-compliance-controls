@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Non-vacuity check for the Halmos proofs.
 
-Injects bugs one at a time (eighteen into src/EnforcedToken.sol, twelve into
-src/BridgedEnforcedToken.sol, twenty-five into src/TieredAuthority.sol),
-runs the relevant Halmos check, and requires a counterexample. The original sources are always
-restored, even on error.
+Injects bugs one at a time (thirty-two into src/EnforcedToken.sol, fourteen into
+src/BridgedEnforcedToken.sol, thirty-two into src/TieredAuthority.sol — 78 mutation-property
+pairs across 77 distinct source-level edits), runs the relevant Halmos check, and requires a
+counterexample. The original sources are always restored, even on error.
 
 Usage (from the repository root):
-  python3 scripts/mutation_check.py                 all mutants (~2 h on two cores)
+  python3 scripts/mutation_check.py                 all mutants
   python3 scripts/mutation_check.py budget          only mutants whose name contains "budget"
   python3 scripts/mutation_check.py --shard 2/6     every 6th mutant starting at index 2 (CI runs 6 shards)
   python3 scripts/mutation_check.py --solver-threads 4
@@ -34,20 +34,19 @@ AUTH = (Path("src/TieredAuthority.sol"), "TieredProofs", ("--loop", "3"))
 
 MUTANTS = [
     (TOKEN, "frozen sender may transfer", "check_transfer",
-     "if (f.status != ACTIVE) revert Restricted(from);",
-     "if (f.status == BLOCKED) revert Restricted(from);"),
+     "if (f.flags != 0) revert Restricted(from); // any restriction source stops outbound",
+     "if (f.flags & BLOCK_MASK != 0) revert Restricted(from); // any restriction source stops outbound"),
     (TOKEN, "seize does not reduce held", "check_seize",
-     "x.held -= uint120(amt);", ""),
+     "x.held -= uint112(amt);", ""),
     (TOKEN, "burn does not reduce supply", "check_burnFromHold",
      "totalSupply -= amt;", ""),
     (TOKEN, "hold not bounded by spendable balance", "check_placeHold",
      "if (uint256(x.held) + amt > x.balance) revert HoldExceedsSpendable();", ""),
-    (TOKEN, "seize deletes a different hold record", "check_seize",
-     "if (h.amount == 0) delete holds[id];",
-     "if (h.amount == 0) delete holds[bytes32(uint256(id) + 1)];"),
+    (TOKEN, "full debit clears the hold tombstone", "check_seize",
+     "h.amount -= amt; // at 0 the record stays as a tombstone (account non-zero, amount 0)",
+     "h.amount -= amt; if (h.amount == 0) delete holds[id];"),
     (TOKEN, "blockBatch wipes the account's balance", "check_blockBatch",
-     "_acct[accounts[i]].status = BLOCKED;",
-     "_acct[accounts[i]] = Account(0, 0, BLOCKED);"),
+     "x.flags |= SANCTIONED;", "x.balance = 0; x.held = 0; x.flags |= SANCTIONED;"),
     (TOKEN, "ordinary transfer advances the compliance log", "check_transfer",
      "        emit Transfer(from, to, amt);\n    }\n\n    // ================================================================ compliance actions",
      "        logCount += 1;\n        emit Transfer(from, to, amt);\n    }\n\n    // ================================================================ compliance actions"),
@@ -76,26 +75,64 @@ MUTANTS = [
      "        if (a == address(0)) revert NotCustody(address(0));\n        isCustody[a] = allowed;",
      "        isCustody[a] = allowed;"),
     (TOKEN, "hold on address 0", "check_placeHold",
-     "        if (a == address(0)) revert ZeroAccount();\n", ""),
+     "        if (a == address(0)) revert ZeroAccount();\n        if (amt == 0) revert ZeroAmount();",
+     "        if (amt == 0) revert ZeroAmount();"),
     (TOKEN, "custody change not logged", "check_setCustody",
      "        _log(A_CUSTODY, keccak256(abi.encode(a, allowed)), evidenceHash);\n", ""),
+    # ---- v2.0.0 guards: hold tombstones, zero amounts, overlapping restrictions, anti-stale versions
+    (TOKEN, "placeHold accepts a zero amount", "check_placeHold",
+     "        if (amt == 0) revert ZeroAmount();\n", ""),
+    (TOKEN, "placeHold reuses a retired hold id", "check_placeHold",
+     "if (holds[id].account != address(0)) revert HoldExists();",
+     "if (holds[id].amount != 0) revert HoldExists();"),
+    (TOKEN, "releaseHold clears the hold tombstone", "check_releaseHold",
+     "holds[id].amount = 0; // keep h.account as a permanent tombstone: the id can never be reused",
+     "delete holds[id];"),
+    (TOKEN, "setStatus permissive ignores the reviewed version", "check_setStatus",
+     "if (s <= cur && expectedVersion != x.statusVersion) revert StaleVersion();", ""),
+    (TOKEN, "setStatus does not bump statusVersion", "check_setStatus",
+     "            x.flags = nf;\n            x.statusVersion += 1;", "            x.flags = nf;"),
+    (TOKEN, "blockBatch does not bump statusVersion", "check_blockBatch",
+     "x.flags |= SANCTIONED;\n            x.statusVersion += 1; // re-affirming a listing also invalidates stale delistings",
+     "x.flags |= SANCTIONED;"),
+    (TOKEN, "placeRestriction reuses a retired restriction id", "check_placeRestriction",
+     "if (restrictions[id].account != address(0)) revert RestrictionExists(); // tombstones are permanent",
+     "if (restrictions[id].active) revert RestrictionExists();"),
+    (TOKEN, "placeRestriction does not bump statusVersion", "check_placeRestriction",
+     "        x.statusVersion += 1;\n        _log(A_RESTRICT, keccak256(abi.encode(id, a, level)), evidenceHash);",
+     "        _log(A_RESTRICT, keccak256(abi.encode(id, a, level)), evidenceHash);"),
+    (TOKEN, "liftRestriction ignores the reviewed version", "check_liftRestriction",
+     "        if (a == address(0) || !r.active) revert UnknownRestriction();\n        Account storage x = _acct[a];\n        if (expectedVersion != x.statusVersion) revert StaleVersion();",
+     "        if (a == address(0) || !r.active) revert UnknownRestriction();\n        Account storage x = _acct[a];"),
+    (TOKEN, "liftRestriction does not tombstone the record", "check_liftRestriction",
+     "r.active = false; // tombstone: the id can never be reused", "delete restrictions[id];"),
+    (TOKEN, "liftRestriction clears the flag despite overlapping cases", "check_liftRestriction",
+     "if (c == 0) x.flags &= ~CASE_FROZEN;", "x.flags &= ~CASE_FROZEN;"),
+    (TOKEN, "unblockSanctions ignores the reviewed version", "check_unblockSanctions",
+     "        if (expectedVersion != x.statusVersion) revert StaleVersion();\n        if (x.flags & SANCTIONED == 0) revert NotSanctioned();",
+     "        if (x.flags & SANCTIONED == 0) revert NotSanctioned();"),
+    (TOKEN, "unblockSanctions clears every restriction source", "check_unblockSanctions",
+     "x.flags &= ~SANCTIONED;", "x.flags = 0;"),
+    (TOKEN, "placeRestriction statusVersion wraps on uint24 overflow", "check_placeRestriction",
+     "        x.statusVersion += 1;\n        _log(A_RESTRICT, keccak256(abi.encode(id, a, level)), evidenceHash);",
+     "        unchecked { x.statusVersion += 1; }\n        _log(A_RESTRICT, keccak256(abi.encode(id, a, level)), evidenceHash);"),
     # ---- BridgedEnforcedToken (ERC-7281 bridge interface, Sections 4.1 and 5.6)
     (BRIDGED, "frozen holder can bridge out", "check_bridgeBurn",
-     "if (u.status != ACTIVE) revert Restricted(user);",
-     "if (u.status == BLOCKED) revert Restricted(user);"),
+     "if (u.flags != 0) revert Restricted(user); // any restriction stops bridging out",
+     "if (u.flags & BLOCK_MASK != 0) revert Restricted(user); // any restriction stops bridging out"),
     (BRIDGED, "held value can bridge out", "check_bridgeBurn",
-     "if (uint256(u.balance) - u.held < amt) revert InsufficientSpendable();",
-     "if (u.balance < amt) revert InsufficientSpendable();"),
+     "if (uint256(u.balance) - u.held < amt) revert InsufficientSpendable(); // held value cannot leave",
+     "if (u.balance < amt) revert InsufficientSpendable(); // held value cannot leave"),
     (BRIDGED, "bridge-out ignores the burning limit", "check_bridgeBurn",
      "        _use(l, amt);\n        unchecked {", "        unchecked {"),
     (BRIDGED, "a blocked bridge can burn", "check_bridgeBurn",
-     "if (_acct[msg.sender].status == BLOCKED) revert Restricted(msg.sender); // a blocked bridge is shut", ""),
+     "if (_acct[msg.sender].flags & BLOCK_MASK != 0) revert Restricted(msg.sender); // a blocked bridge is shut", ""),
     (BRIDGED, "bridge-in ignores the minting limit", "check_bridgeMint",
      "            _use(l, amt);\n        }\n        Account storage t", "        }\n        Account storage t"),
     (BRIDGED, "bridge-in to a blocked account", "check_bridgeMint",
-     "        if (t.status == BLOCKED) revert Restricted(to);\n        uint256 nb", "        uint256 nb"),
+     "        if (t.flags & BLOCK_MASK != 0) revert Restricted(to);\n        uint256 nb", "        uint256 nb"),
     (BRIDGED, "limits settable by anyone", "check_setLimits",
-     "        external\n        onlyAuthority\n    {", "        external\n    {"),
+     "    ) external onlyAuthority {", "    ) external {"),
     (BRIDGED, "limit change not logged", "check_setLimits",
      "        _log(A_LIMITS, keccak256(abi.encode(bridge, mintingLimit, burningLimit)), evidenceHash);\n", ""),
     (BRIDGED, "lowering a limit keeps the old available value", "check_setLimits",
@@ -106,8 +143,14 @@ MUTANTS = [
      "if (a != type(uint256).max) allowance[user][msg.sender] = a - amt;",
      "if (a != type(uint256).max) allowance[msg.sender][user] = a - amt;"),
     (BRIDGED, "a blocked bridge can mint", "check_bridgeMint",
-     "            if (_acct[msg.sender].status == BLOCKED) revert Restricted(msg.sender);\n            _use(l, amt);",
+     "            if (_acct[msg.sender].flags & BLOCK_MASK != 0) revert Restricted(msg.sender);\n            _use(l, amt);",
      "            _use(l, amt);"),
+    # ---- v2.0.0 guards: bridge-limit version monotonicity and anti-stale raises
+    (BRIDGED, "a stale limit raise reopens a shut bridge", "check_setLimits",
+     "        if ((mintingLimit > b.minting.max || burningLimit > b.burning.max) && expectedVersion != b.version) {\n            revert StaleVersion();\n        }\n",
+     ""),
+    (BRIDGED, "setLimits does not bump the bridge version", "check_setLimits",
+     "        b.version += 1;\n", ""),
     # ---- TieredAuthority (Section 5.5)
     (AUTH, "fast tier accepts raising a bridge limit", "check_fastBridgeLimits",
      "return (m <= tk.mintingMaxLimitOf(b) && u <= tk.burningMaxLimitOf(b)) ? 1 : 0;", "return 1;"),
@@ -172,6 +215,29 @@ MUTANTS = [
      "x &= 0xff;", "x = (x & 0xff) | 1;"),
     (AUTH, "removeGuardian does not decrement guardianCount", "check_configBookkeeping",
      "        guardianCount -= 1;\n        emit GuardianRemoved", "        emit GuardianRemoved"),
+    # ---- v2.0.0 guards: split nonces and permissive-selector classification
+    (AUTH, "fast execute consumes the slow nonce", "check_nonceIsolation",
+     "fastNonce = n + 1; // checked: reverts on uint128 exhaustion instead of wrapping",
+     "fastNonce = n + 1; slowNonce += 1;"),
+    (AUTH, "queue consumes the fast nonce", "check_queue",
+     "slowNonce = n + 1; // checked: reverts on uint128 exhaustion instead of wrapping",
+     "slowNonce = n + 1; fastNonce += 1;"),
+    (AUTH, "fast tier accepts liftRestriction", "check_fastRejectsOthers",
+     "if (sel == IEnforcedToken.placeRestriction.selector) return 1;",
+     "if (sel == IEnforcedToken.placeRestriction.selector\n            || sel == bytes4(keccak256(\"liftRestriction(bytes32,uint24,bytes32)\"))) return 1;"),
+    (AUTH, "fast tier accepts unblockSanctions", "check_fastRejectsOthers",
+     "if (sel == IEnforcedToken.placeRestriction.selector) return 1;",
+     "if (sel == IEnforcedToken.placeRestriction.selector\n            || sel == bytes4(keccak256(\"unblockSanctions(address,uint24,bytes32)\"))) return 1;"),
+    # ---- M10: legitimate-operation weight direction & checked nonce/version exhaustion guards
+    (AUTH, "fast tier rejects legitimate placeRestriction", "check_fastPlaceRestrictionAccepts",
+     "if (sel == IEnforcedToken.placeRestriction.selector) return 1;",
+     "if (sel == IEnforcedToken.placeRestriction.selector) return 0;"),
+    (AUTH, "fastNonce wraps on uint128 overflow", "check_nonceIsolation",
+     "fastNonce = n + 1; // checked: reverts on uint128 exhaustion instead of wrapping",
+     "unchecked { fastNonce = n + 1; }"),
+    (AUTH, "slowNonce wraps on uint128 overflow", "check_queue",
+     "slowNonce = n + 1; // checked: reverts on uint128 exhaustion instead of wrapping",
+     "unchecked { slowNonce = n + 1; }"),
 ]
 
 
@@ -181,8 +247,11 @@ def halmos(contract: str, function: str, flags, threads: int) -> str:
                         "--solver-threads", str(threads), *flags],
                        capture_output=True, text=True)
     out = re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
-    if "Build failed" in out or "0 passed; 0 failed" in out:
-        raise RuntimeError(f"halmos did not run {function}:\n{out[-2000:]}")
+    bad_markers = ("Build failed", "0 passed; 0 failed", "[ERROR]", "[TIMEOUT]", "[UNKNOWN]")
+    if any(marker in out for marker in bad_markers):
+        raise RuntimeError(f"halmos errored or timed out on {function}:\n{out[-2000:]}")
+    if "[FAIL]" not in out and "[PASS]" not in out and "Counterexample" not in out:
+        raise RuntimeError(f"halmos produced unclassifiable output for {function} (rc={r.returncode}):\n{out[-2000:]}")
     return out
 
 
@@ -209,7 +278,11 @@ def main() -> int:
     if not selected:
         print("no mutant selected")
         return 2
-    print(f"{len(selected)} of {len(MUTANTS)} mutants selected, halmos --solver-threads {args.solver_threads}",
+    distinct_total = len({(path, old, new) for (path, _, _), _, _, old, new in MUTANTS})
+    distinct_selected = len({(path, old, new) for (path, _, _), _, _, old, new in selected})
+    print(f"{len(selected)} of {len(MUTANTS)} mutation-property pairs selected "
+          f"({distinct_selected} of {distinct_total} distinct source edits), "
+          f"halmos --solver-threads {args.solver_threads}",
           flush=True)
     killed = 0
     try:
@@ -227,7 +300,7 @@ def main() -> int:
         for path, text in originals.items():
             path.write_text(text)
         subprocess.run(["forge", "clean"], capture_output=True)
-    print(f"{killed}/{len(selected)} mutants killed")
+    print(f"{killed}/{len(selected)} mutants killed ({distinct_selected} distinct source edits)")
     return 0 if killed == len(selected) else 1
 
 
