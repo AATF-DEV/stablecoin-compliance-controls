@@ -4,10 +4,15 @@ title: "stablecoin-compliance-controls: reference implementation and gas benchma
 authors:
   - family-names: Wang
     given-names: Meng
-    email: mengwang.dev@outlook.com
+    orcid: "https://orcid.org/0009-0008-6248-7965"
+    email: Mengwang_Finance@outlook.com
 license: MIT
-version: 0.1.0
-date-released: 2026-11-03
+version: 2.0.0
+date-released: 2026-12-17
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.24072538"
+    description: "Zenodo Concept DOI (resolves to all versions; add v2.0.0 version DOI after tag push and Zenodo minting)"
 repository-code: "https://github.com/AATF-DEV/stablecoin-compliance-controls"
 keywords:
   - stablecoin
@@ -15,5 +20,6 @@ keywords:
   - compliance
   - Solidity
   - Foundry
+  - formal verification
   - sparse Merkle tree
   - threshold authorization

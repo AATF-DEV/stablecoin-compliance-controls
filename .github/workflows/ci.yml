@@ -29,8 +29,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - uses: foundry-rs/foundry-toolchain@v1
         with:
@@ -54,7 +52,7 @@ jobs:
       - name: Unit tests and invariant fuzzing
         run: make test
 
-      - name: Ingestion tool tests
+      - name: Python tooling and deployment tests
         run: make tools
 
       - name: Ingestion demo (regenerate and execute on-chain)
@@ -77,11 +75,9 @@ jobs:
 
   proofs:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - uses: foundry-rs/foundry-toolchain@v1
         with:
@@ -114,19 +110,17 @@ jobs:
           path: results/timing/
           if-no-files-found: ignore
 
-  # The mutation check runs one Halmos check per injected bug (~2 h on two cores), so it is
+  # The mutation check runs one Halmos check per injected bug (up to ~3.2 h unsharded), so it is
   # split into six shards that run in parallel. Each shard first verifies every mutant's pattern.
   mutate:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - uses: foundry-rs/foundry-toolchain@v1
         with:

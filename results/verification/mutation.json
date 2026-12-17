@@ -1,0 +1,489 @@
+{
+  "label": "mutation",
+  "command": "python3 scripts/mutation_check.py --shard 0/1 --solver-threads 24",
+  "exit_code": 0,
+  "started_utc": "2026-12-17T09:00:41+00:00",
+  "wall_s": 11603.5,
+  "cpu_s": 56782.3,
+  "cores_available": 24,
+  "cores_used_avg": 4.89,
+  "solver_threads": 24,
+  "cpu_model": "AMD Ryzen 9 9900X 12-Core Processor",
+  "logical_cpus_on_machine": 24,
+  "os": "Linux 6.18.58.1-microsoft-standard-WSL2",
+  "python": "3.12.16",
+  "halmos": "halmos 0.3.3",
+  "git_commit": "7b07813",
+  "ci": false,
+  "suite": null,
+  "checks": [
+    {
+      "check": "frozen sender may transfer (check_transfer)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 93.7
+    },
+    {
+      "check": "seize does not reduce held (check_seize)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 50.2
+    },
+    {
+      "check": "burn does not reduce supply (check_burnFromHold)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.8
+    },
+    {
+      "check": "hold not bounded by spendable balance (check_placeHold)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.9
+    },
+    {
+      "check": "full debit clears the hold tombstone (check_seize)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 68.6
+    },
+    {
+      "check": "blockBatch wipes the account's balance (check_blockBatch)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 36.0
+    },
+    {
+      "check": "ordinary transfer advances the compliance log (check_transfer)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 74.7
+    },
+    {
+      "check": "blockBatch callable without the authority (check_onlyAuthority)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 6.7
+    },
+    {
+      "check": "seizure logged without its evidence hash (check_seize)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 65.4
+    },
+    {
+      "check": "release logged under the wrong action tag (check_releaseHold)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.7
+    },
+    {
+      "check": "transferFrom does not spend the allowance (check_transferFrom)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 55.5
+    },
+    {
+      "check": "transferFrom spends an infinite allowance (check_transferFrom)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 56.5
+    },
+    {
+      "check": "approve writes the wrong allowance entry (check_approve)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.7
+    },
+    {
+      "check": "seize ignores the custody list (check_seize)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 46.5
+    },
+    {
+      "check": "setCustody callable without the authority (check_onlyAuthority)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 6.9
+    },
+    {
+      "check": "address 0 can become a custody account (check_setCustody)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 7.1
+    },
+    {
+      "check": "hold on address 0 (check_placeHold)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.6
+    },
+    {
+      "check": "custody change not logged (check_setCustody)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 6.9
+    },
+    {
+      "check": "placeHold accepts a zero amount (check_placeHold)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.5
+    },
+    {
+      "check": "placeHold reuses a retired hold id (check_placeHold)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.7
+    },
+    {
+      "check": "releaseHold clears the hold tombstone (check_releaseHold)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 7.6
+    },
+    {
+      "check": "setStatus permissive ignores the reviewed version (check_setStatus)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 16.0
+    },
+    {
+      "check": "setStatus does not bump statusVersion (check_setStatus)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 12.3
+    },
+    {
+      "check": "blockBatch does not bump statusVersion (check_blockBatch)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 19.9
+    },
+    {
+      "check": "placeRestriction reuses a retired restriction id (check_placeRestriction)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 15.2
+    },
+    {
+      "check": "placeRestriction does not bump statusVersion (check_placeRestriction)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 10.8
+    },
+    {
+      "check": "liftRestriction ignores the reviewed version (check_liftRestriction)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 17.8
+    },
+    {
+      "check": "liftRestriction does not tombstone the record (check_liftRestriction)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.8
+    },
+    {
+      "check": "liftRestriction clears the flag despite overlapping cases (check_liftRestriction)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 16.7
+    },
+    {
+      "check": "unblockSanctions ignores the reviewed version (check_unblockSanctions)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 10.1
+    },
+    {
+      "check": "unblockSanctions clears every restriction source (check_unblockSanctions)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.5
+    },
+    {
+      "check": "placeRestriction statusVersion wraps on uint24 overflow (check_placeRestriction)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 15.0
+    },
+    {
+      "check": "frozen holder can bridge out (check_bridgeBurn)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 90.5
+    },
+    {
+      "check": "held value can bridge out (check_bridgeBurn)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 81.5
+    },
+    {
+      "check": "bridge-out ignores the burning limit (check_bridgeBurn)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 116.7
+    },
+    {
+      "check": "a blocked bridge can burn (check_bridgeBurn)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 80.3
+    },
+    {
+      "check": "bridge-in ignores the minting limit (check_bridgeMint)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 37.7
+    },
+    {
+      "check": "bridge-in to a blocked account (check_bridgeMint)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 29.2
+    },
+    {
+      "check": "limits settable by anyone (check_setLimits)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 127.1
+    },
+    {
+      "check": "limit change not logged (check_setLimits)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 72.8
+    },
+    {
+      "check": "lowering a limit keeps the old available value (check_setLimits)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 56.8
+    },
+    {
+      "check": "bridge-out does not spend the holder's allowance (check_bridgeBurn)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 60.2
+    },
+    {
+      "check": "bridge-out spends the wrong allowance entry (check_bridgeBurn)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 64.6
+    },
+    {
+      "check": "a blocked bridge can mint (check_bridgeMint)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 26.0
+    },
+    {
+      "check": "a stale limit raise reopens a shut bridge (check_setLimits)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 117.3
+    },
+    {
+      "check": "setLimits does not bump the bridge version (check_setLimits)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 108.8
+    },
+    {
+      "check": "fast tier accepts raising a bridge limit (check_fastBridgeLimits)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 227.7
+    },
+    {
+      "check": "fast tier checks only the minting limit (check_fastBridgeLimits)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 101.2
+    },
+    {
+      "check": "fast tier accepts a loosening status change (check_fastOnlyRestricts)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 1953.4
+    },
+    {
+      "check": "fast tier accepts releaseHold (check_fastOnlyRestricts)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 989.7
+    },
+    {
+      "check": "fast tier accepts any target (check_fastRejectsOthers)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 10.7
+    },
+    {
+      "check": "fast-tier budget not enforced (check_fastOnlyRestricts)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 2457.6
+    },
+    {
+      "check": "value budget not enforced (check_valueBudget)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 11.4
+    },
+    {
+      "check": "queue accepts the fast-tier quorum (check_queue)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.7
+    },
+    {
+      "check": "queued action executes before its delay (check_executeQueued)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 7.5
+    },
+    {
+      "check": "queued action can execute twice (check_executeQueued)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 7.4
+    },
+    {
+      "check": "cancel does not clear the queue slot (check_cancel)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 7.1
+    },
+    {
+      "check": "cancel ignores the guardian threshold (check_cancel)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 7.1
+    },
+    {
+      "check": "configuration callable by anyone (check_configOnlySelf)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 7.9
+    },
+    {
+      "check": "policy allows M_i = M_r (check_configKeepsPolicy)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.4
+    },
+    {
+      "check": "a guardian can become a signer (check_configKeepsPolicy)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.3
+    },
+    {
+      "check": "blockBatch charged as one account (check_fastOnlyRestricts)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 1107.5
+    },
+    {
+      "check": "value budget counts only the bound token (check_valueBudget)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 10.5
+    },
+    {
+      "check": "removeSigner does not decrement signerCount (check_configBookkeeping)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.7
+    },
+    {
+      "check": "removeSigner does not update role counts (check_configBookkeeping)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.5
+    },
+    {
+      "check": "removeSigner does not deactivate the signer (check_configBookkeeping)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.7
+    },
+    {
+      "check": "fast tier accepts adding a custody account (check_fastOnlyRestricts)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 1021.5
+    },
+    {
+      "check": "fast-tier quorum ignores role coverage (check_fastOnlyRestricts)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 1654.6
+    },
+    {
+      "check": "slow-tier quorum ignores role coverage (check_queue)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.4
+    },
+    {
+      "check": "role count credits a role no approver holds (check_queue)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.0
+    },
+    {
+      "check": "removeGuardian does not decrement guardianCount (check_configBookkeeping)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.2
+    },
+    {
+      "check": "fast execute consumes the slow nonce (check_nonceIsolation)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.4
+    },
+    {
+      "check": "queue consumes the fast nonce (check_queue)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.5
+    },
+    {
+      "check": "fast tier accepts liftRestriction (check_fastRejectsOthers)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 11.4
+    },
+    {
+      "check": "fast tier accepts unblockSanctions (check_fastRejectsOthers)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.5
+    },
+    {
+      "check": "fast tier rejects legitimate placeRestriction (check_fastPlaceRestrictionAccepts)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 17.1
+    },
+    {
+      "check": "fastNonce wraps on uint128 overflow (check_nonceIsolation)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 9.3
+    },
+    {
+      "check": "slowNonce wraps on uint128 overflow (check_queue)",
+      "result": "KILLED",
+      "paths": null,
+      "time_s": 8.5
+    }
+  ]
+}

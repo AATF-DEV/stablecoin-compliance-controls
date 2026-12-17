@@ -1,0 +1,103 @@
+{
+  "label": "halmos_tiered",
+  "command": "halmos --solver-threads 24 --contract TieredProofs --loop 3",
+  "exit_code": 0,
+  "started_utc": "2026-12-17T08:41:05+00:00",
+  "wall_s": 1157.3,
+  "cpu_s": 1635.6,
+  "cores_available": 24,
+  "cores_used_avg": 1.41,
+  "solver_threads": 24,
+  "cpu_model": "AMD Ryzen 9 9900X 12-Core Processor",
+  "logical_cpus_on_machine": 24,
+  "os": "Linux 6.18.58.1-microsoft-standard-WSL2",
+  "python": "3.12.16",
+  "halmos": "halmos 0.3.3",
+  "git_commit": "7b07813",
+  "ci": false,
+  "suite": {
+    "passed": 13,
+    "failed": 0,
+    "time_s": 1155.64
+  },
+  "checks": [
+    {
+      "check": "check_cancel",
+      "result": "PASS",
+      "paths": 22,
+      "time_s": 0.21
+    },
+    {
+      "check": "check_configBookkeeping",
+      "result": "PASS",
+      "paths": 118,
+      "time_s": 2.19
+    },
+    {
+      "check": "check_configKeepsPolicy",
+      "result": "PASS",
+      "paths": 111,
+      "time_s": 1.7
+    },
+    {
+      "check": "check_configOnlySelf",
+      "result": "PASS",
+      "paths": 9,
+      "time_s": 0.07
+    },
+    {
+      "check": "check_executeQueued",
+      "result": "PASS",
+      "paths": 11,
+      "time_s": 0.11
+    },
+    {
+      "check": "check_fastBridgeLimits",
+      "result": "PASS",
+      "paths": 1589,
+      "time_s": 29.48
+    },
+    {
+      "check": "check_fastOnlyRestricts",
+      "result": "PASS",
+      "paths": 21248,
+      "time_s": 1043.8
+    },
+    {
+      "check": "check_fastPlaceRestriction",
+      "result": "PASS",
+      "paths": 544,
+      "time_s": 62.7
+    },
+    {
+      "check": "check_fastPlaceRestrictionAccepts",
+      "result": "PASS",
+      "paths": 179,
+      "time_s": 9.0
+    },
+    {
+      "check": "check_fastRejectsOthers",
+      "result": "PASS",
+      "paths": 227,
+      "time_s": 2.39
+    },
+    {
+      "check": "check_nonceIsolation",
+      "result": "PASS",
+      "paths": 170,
+      "time_s": 1.63
+    },
+    {
+      "check": "check_queue",
+      "result": "PASS",
+      "paths": 65,
+      "time_s": 1.52
+    },
+    {
+      "check": "check_valueBudget",
+      "result": "PASS",
+      "paths": 78,
+      "time_s": 0.73
+    }
+  ]
+}

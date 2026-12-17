@@ -8,12 +8,12 @@ All values are full transaction gas (`tx_gas`). Paper references are to Section 
 | Design | 0 holds | 16 holds | vs. ERC-20 (0 holds) |
 |---|---:|---:|---:|
 | ERC-20 baseline | 33,980 | — | — |
-| Packed slot (this work) | 35,034 | 35,034 | +1,054 (+3.1%) |
+| Packed slot (this work) | 35,051 | 35,051 | +1,071 (+3.2%) |
 | Blacklist mapping (no holds) | 38,478 | — | +4,498 (+13.2%) |
 | Separate status + aggregate held | 40,906 | 40,906 | +6,926 (+20.4%) |
 | Separate status + hold array | 40,975 | 79,487 | +6,995 (+20.6%) |
 
-- Packed design minus separate status + aggregate: 5,872 gas per transfer.
+- Separate status + aggregate minus packed design: 5,855 gas per transfer.
 - Hold array: 2,407 gas per active hold (from 0 to 16 holds).
 - Packed design independent of holds: yes.
 
@@ -24,7 +24,7 @@ All values are full transaction gas (`tx_gas`). Paper references are to Section 
 | 1 | 41,193 | 1.18× | 388 |
 | 10 | 46,391 | 1.32× | 580 |
 | 100 | 51,595 | 1.47× | 772 |
-| 1,000 | 56,939 | 1.63× | 996 |
+| 1,000 | 56,939 | 1.62× | 996 |
 | 10,000 | 60,825 | 1.74× | 1,156 |
 | 100,000 | 70,060 | 2.00× | 1,444 |
 
@@ -34,39 +34,39 @@ Marginal cost from a least-squares fit over K ∈ [500, 1000]; max K is where th
 
 | Design | K = 1 | Marginal per address | Max. K under 2²⁴ | Measured K above the cap |
 |---|---:|---:|---:|---|
-| Separate mapping | 73,641 | 24,282 | ≈688 | 750, 1,000 |
-| Packed, zero-balance targets | 86,045 | 23,119 | ≈723 | 750, 1,000 |
-| Packed, funded targets | 68,957 | 6,019 | ≈2,777 (extrapolated) | none |
-| SMT root | 55,439 | ≈0 (55,439–55,463 for every K) | unbounded | none |
+| Separate mapping | 73,676 | 24,282 | ≈688 | 750, 1,000 |
+| Packed, zero-balance targets | 86,505 | 23,588 | ≈708 | 750, 1,000 |
+| Packed, funded targets | 69,417 | 6,488 | ≈2,576 (extrapolated) | none |
+| SMT root | 55,474 | ≈0 (55,474–55,498 for every K) | unbounded | none |
 
 ## Quorum size, freezing a zero-balance account (Table 6)
 
 | Authorization | Tx gas |
 |---|---:|
-| Single key | 57,611 |
-| 1-of-3 | 78,407 |
-| 2-of-4 | 85,169 |
-| 3-of-5 | 91,931 |
-| 4-of-6 | 98,658 |
-| 5-of-7 | 105,444 |
+| Single key | 58,693 |
+| 1-of-3 | 79,572 |
+| 2-of-4 | 86,310 |
+| 3-of-5 | 93,061 |
+| 4-of-6 | 99,811 |
+| 5-of-7 | 106,525 |
 
-- Fixed quorum overhead (1-of-3 minus single key): 20,796 gas.
-- Per additional signer: 6,762, 6,762, 6,727, 6,786 (mean 6,759).
-- 2-of-N minus single key: 27,558 gas.
+- Fixed quorum overhead (1-of-3 minus single key): 20,879 gas.
+- Per additional signer: 6,738, 6,751, 6,750, 6,714 (mean 6,738).
+- 2-of-N minus single key: 27,617 gas.
 
 ## Enforcement lifecycle on a funded account, 2-of-3 quorum (Table 7)
 
 | Action | Tx gas |
 |---|---:|
-| Freeze | 68,093 |
-| Hold (place) | 91,799 |
-| Seize (full hold) | 75,476 |
-| Burn (partial hold) | 81,953 |
-| Release | 64,142 |
-| Unfreeze | 68,069 |
+| Freeze | 69,222 |
+| Hold (place) | 91,818 |
+| Seize (full hold) | 85,056 |
+| Burn (partial hold) | 81,988 |
+| Release | 73,966 |
+| Unfreeze | 69,419 |
 
-- Hold then seize: 167,275 gas.
-- Freezing a zero-balance account (2-of-4, Table 6) minus a funded one (2-of-3): 17,076 gas, of which 17,100 execution gas and -24 intrinsic (calldata) gas.
+- Hold then seize: 176,874 gas.
+- Freezing a zero-balance account (2-of-4, Table 6) minus a funded one (2-of-3): 17,088 gas, of which 17,100 execution gas and -12 intrinsic (calldata) gas.
   Mixing N = 4 and N = 3 is sound: verification cost depends on M only, and the execution difference is that of a zero-to-non-zero versus a non-zero-to-non-zero storage write (20,000 − 2,900 = 17,100).
 
 ## Tiered authority (Table 8)
@@ -75,26 +75,50 @@ Fast tier 2-of-5, slow tier 3-of-5 over two roles, guardians 2-of-3; single-thre
 
 | Action | TieredAuthority | ComplianceAuthority | Difference |
 |---|---:|---:|---:|
-| Freeze, zero-balance account (fast) | 104,612 | 85,169 | +19,443 |
-| Freeze, funded account (fast) | 87,524 | 68,093 | +19,431 |
-| Place hold (fast) | 109,751 | 91,799 | +17,952 |
-| Seize full hold (slow: queue + execute) | 88,641 + 60,804 = 149,445 | 75,476 | 1.98× |
-| Unfreeze (slow: queue + execute) | 88,108 + 53,005 = 141,113 | 68,069 | 2.07× |
-| Guardian cancellation | 37,476 | — | — |
+| Freeze, zero-balance account (fast) | 106,106 | 86,310 | +19,796 |
+| Freeze, funded account (fast) | 88,994 | 69,222 | +19,772 |
+| Place hold (fast) | 110,013 | 91,818 | +18,195 |
+| Seize full hold (slow: queue + execute) | 89,005 + 70,372 = 159,377 | 85,056 | 1.87× |
+| Unfreeze (slow: queue + execute) | 88,609 + 54,335 = 142,944 | 69,419 | 2.06× |
+| Guardian cancellation | 37,486 | — | — |
 
-- Fast-tier extra cost: 17,952–19,443 gas.
-- Zero-balance minus funded fast-tier freeze, one signer set: 17,088 gas, of which 17,100 execution gas.
-- Hold then seize through the tiers: 259,196 gas.
+- Fast-tier extra cost: 18,195–19,796 gas.
+- Zero-balance minus funded fast-tier freeze, one signer set: 17,112 gas, of which 17,100 execution gas.
+- Hold then seize through the tiers: 269,390 gas.
 
 ## Bridging (Section 6.4, Bridging)
 
 | Action | Tx gas |
 |---|---:|
-| Bridge-out through the adapter (burn) | 56,349 |
-| Bridge-in through the adapter (mint) | 47,552 |
-| Plain transfer on the bridged token | 35,034 |
-| Fast-tier bridge shutdown, 2-of-5 | 98,034 |
+| Bridge-out through the adapter (burn) | 56,388 |
+| Bridge-in through the adapter (mint) | 47,601 |
+| Plain transfer on the bridged token | 35,095 |
+| Fast-tier bridge shutdown, 2-of-5 | 103,991 |
 
-- Transfer on the bridged token equals the packed design: yes.
+- Transfer on the bridged token equals the packed design: NO.
 
 The ingestion demo's batch costs (Section 6.4, List ingestion) are printed by `make ingest`, not stored in a CSV.
+
+## Archived Empirical Snapshots (Live Testnets & Full Symbolic/Mutation Runs)
+
+> **Provenance note:** The two tables below are summarized read-only from committed empirical archives in `results/testnet/` and `results/verification/`. Offline `make reproduce` verifies deterministic gas/SMT reproduction from `results/*.csv` and `data/` and does **not** re-broadcast testnet transactions or re-run Halmos/mutation proofs.
+
+### Live Testnet & Local RPC 3-Stage Deployments (`results/testnet/`)
+
+| Network | Chain ID | Txs (all `status=1`) | Calldata (B) | Total Gas | Execution Fee (wei) | L1 DA Fee (wei) | Total Fee (ETH) | Authority | Token | Bridge |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|
+| Ethereum Sepolia | 11155111 | 13/13 | 32,107 | 41,756,387 | 55,435,055,724,991 | 0 | 0.000055435 | `0x30Bcfd3BeaE646e4aAfF50D3E02ff4F3AeEaB726` | `0x36795ebB73AaE6D7Ce8236DB4873A13A96925DA8` | `0x0E2ED1116657384491AA1F661637F3C59b230f6c` |
+| Base Sepolia (OP-Stack) | 84532 | 13/13 | 32,107 | 6,685,819 | 39,939,319,137,053 | 1,980,155,168 | 0.000039941 | `0xBD9d34d4A0e29Aa09904dB7c2f729fFBF4521321` | `0x30Bcfd3BeaE646e4aAfF50D3E02ff4F3AeEaB726` | `0x419ACb47D4676F3bEafd4FaE68Bca5fe7FF95F91` |
+| Local Anvil (`external`) | 31340 | 13/13 | 32,107 | 6,685,807 | 5,418,366,612,508,390 | 0 | 0.005418367 | `0x8F051ffAe06C91845d5B4B7bE78ff1fD5B191a47` | `0xd38D149CD1fEcf082908C5531b39fDf45354E699` | `0xad24b74a6aF4A53131a9045C87Db716c9a6F94DE` |
+
+### Archived Formal Verification & Mutation Suite (`results/verification/`)
+
+Recorded sequentially on clean commit `7b07813` (`src/`, `test/`, and `scripts/mutation_check.py` remain unchanged through the `v2.0.0` freeze). Mutation testing covers `78` mutation-property pairs across `77` distinct source-level edits (`0` survived, `0` errors).
+
+| Suite | Commit | Checks / Result | Wall | CPU | Avg. Cores | Threads | Tool |
+|---|---|---|---:|---:|---:|---:|---|
+| `halmos_token` | `7b07813` | 16 passed, 0 failed | 205 s | 569 s | 2.77 | 24 | halmos 0.3.3 |
+| `halmos_bridged` | `7b07813` | 19 passed, 0 failed | 302 s | 12.0 min | 2.38 | 24 | halmos 0.3.3 |
+| `halmos_tiered` | `7b07813` | 13 passed, 0 failed | 19.3 min | 27.3 min | 1.41 | 24 | halmos 0.3.3 |
+| `mutation` | `7b07813` | 78/78 pairs KILLED (77 edits) | 3.2 h | 15.8 h | 4.89 | 24 | halmos 0.3.3 |
+

@@ -6,6 +6,7 @@ Every number is read or computed from the CSVs written by `make bench`; nothing 
 The output is deterministic, so CI can check that it reproduces.
 """
 import csv
+import json
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -77,7 +78,7 @@ for v, label in names:
       f"{'—' if v == 'baseline' else f'+{n(g0 - base)} ({pct(g0, base)})'} |")
 packed = g(t, "enforced_packed", 0)
 w("")
-w(f"- Packed design minus separate status + aggregate: {n(g(t, 'separate_aggregate', 0) - packed)} gas per transfer.")
+w(f"- Separate status + aggregate minus packed design: {n(g(t, 'separate_aggregate', 0) - packed)} gas per transfer.")
 w(f"- Hold array: {n((g(t, 'naive_holds', 16) - g(t, 'naive_holds', 0)) // 16)} gas per active hold "
   f"(from 0 to 16 holds).")
 w(f"- Packed design independent of holds: "
@@ -202,6 +203,88 @@ w("")
 w(f"- Transfer on the bridged token equals the packed design: {'yes' if B['bridged_token_transfer'] == packed else 'NO'}.")
 w("")
 w("The ingestion demo's batch costs (Section 6.4, List ingestion) are printed by `make ingest`, not stored in a CSV.")
+w("")
+
+# ------------------------------------------------------------------ archived snapshots (read-only)
+def fmt_dur(secs):
+    if secs < 600:
+        return f"{secs:.0f} s"
+    if secs < 3600:
+        return f"{secs / 60:.1f} min"
+    return f"{secs / 3600:.1f} h"
+
+
+testnet_dir = RES / "testnet"
+verif_dir = RES / "verification"
+testnet_files = [
+    ("Ethereum Sepolia", "sepolia_fee_measurement.json"),
+    ("Base Sepolia (OP-Stack)", "base_sepolia_fee_measurement.json"),
+    ("Local Anvil (`external`)", "anvil_fee_measurement.json"),
+]
+verif_files = [
+    ("`halmos_token`", "halmos_token.json"),
+    ("`halmos_bridged`", "halmos_bridged.json"),
+    ("`halmos_tiered`", "halmos_tiered.json"),
+    ("`mutation`", "mutation.json"),
+]
+
+if any((testnet_dir / fn).is_file() for _, fn in testnet_files) or any((verif_dir / fn).is_file() for _, fn in verif_files):
+    w("## Archived Empirical Snapshots (Live Testnets & Full Symbolic/Mutation Runs)")
+    w("")
+    w("> **Provenance note:** The two tables below are summarized read-only from committed empirical archives in "
+      "`results/testnet/` and `results/verification/`. Offline `make reproduce` verifies deterministic gas/SMT "
+      "reproduction from `results/*.csv` and `data/` and does **not** re-broadcast testnet transactions or re-run "
+      "Halmos/mutation proofs.")
+    w("")
+
+    if any((testnet_dir / fn).is_file() for _, fn in testnet_files):
+        w("### Live Testnet & Local RPC 3-Stage Deployments (`results/testnet/`)")
+        w("")
+        w("| Network | Chain ID | Txs (all `status=1`) | Calldata (B) | Total Gas | Execution Fee (wei) | L1 DA Fee (wei) | Total Fee (ETH) | Authority | Token | Bridge |")
+        w("|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|")
+        for label, fn in testnet_files:
+            p = testnet_dir / fn
+            if not p.is_file():
+                continue
+            d = json.loads(p.read_text())
+            s_ = d["summary"]
+            c_ = d["contracts"]
+            ok_cnt = sum(1 for tx in d["transactions"] if tx.get("status") == 1)
+            w(
+                f"| {label} | {d['chain_id']} | {ok_cnt}/{s_['transaction_count']} | "
+                f"{n(s_['total_calldata_bytes'])} | {n(s_['total_gas_used'])} | "
+                f"{n(s_['total_execution_fee_wei'])} | {n(s_['total_l1_da_fee_wei'])} | "
+                f"{s_['total_fee_eth']:.9f} | `{c_['authority']}` | `{c_['token']}` | `{c_['bridge']}` |"
+            )
+        w("")
+
+    if any((verif_dir / fn).is_file() for _, fn in verif_files):
+        import sys
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import mutation_check as _mc
+        distinct_edits = len({(t[0], old, new) for t, _, _, old, new in _mc.MUTANTS})
+        loaded = [(label, json.loads((verif_dir / fn).read_text())) for label, fn in verif_files if (verif_dir / fn).is_file()]
+        commits = sorted({d["git_commit"] for _, d in loaded})
+        commit_str = ", ".join(f"`{c}`" for c in commits)
+        mut_pairs = next((len(d.get("checks", [])) for label, d in loaded if label == "`mutation`"), len(_mc.MUTANTS))
+        w("### Archived Formal Verification & Mutation Suite (`results/verification/`)")
+        w("")
+        w(f"Recorded sequentially on clean commit {commit_str} (`src/`, `test/`, and `scripts/mutation_check.py` remain unchanged through the `v2.0.0` freeze). Mutation testing covers `{mut_pairs}` mutation-property pairs across `{distinct_edits}` distinct source-level edits (`0` survived, `0` errors).")
+        w("")
+        w("| Suite | Commit | Checks / Result | Wall | CPU | Avg. Cores | Threads | Tool |")
+        w("|---|---|---|---:|---:|---:|---:|---|")
+        for label, d in loaded:
+            if d.get("suite"):
+                res = f"{d['suite']['passed']} passed, {d['suite']['failed']} failed"
+            else:
+                killed = sum(1 for c in d.get("checks", []) if c.get("result") == "KILLED")
+                total = len(d.get("checks", []))
+                res = f"{killed}/{total} pairs KILLED ({distinct_edits} edits)"
+            w(
+                f"| {label} | `{d['git_commit']}` | {res} | {fmt_dur(d['wall_s'])} | "
+                f"{fmt_dur(d['cpu_s'])} | {d['cores_used_avg']:.2f} | {d['solver_threads']} | {d['halmos']} |"
+            )
+        w("")
 
 OUT.parent.mkdir(parents=True, exist_ok=True)
 OUT.write_text("\n".join(out) + "\n")

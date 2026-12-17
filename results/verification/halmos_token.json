@@ -1,0 +1,121 @@
+{
+  "label": "halmos_token",
+  "command": "halmos --solver-threads 24 --contract HalmosProofs",
+  "exit_code": 0,
+  "started_utc": "2026-12-17T08:32:37+00:00",
+  "wall_s": 205.4,
+  "cpu_s": 569.1,
+  "cores_available": 24,
+  "cores_used_avg": 2.77,
+  "solver_threads": 24,
+  "cpu_model": "AMD Ryzen 9 9900X 12-Core Processor",
+  "logical_cpus_on_machine": 24,
+  "os": "Linux 6.18.58.1-microsoft-standard-WSL2",
+  "python": "3.12.16",
+  "halmos": "halmos 0.3.3",
+  "git_commit": "7b07813",
+  "ci": false,
+  "suite": {
+    "passed": 16,
+    "failed": 0,
+    "time_s": 198.26
+  },
+  "checks": [
+    {
+      "check": "check_approve",
+      "result": "PASS",
+      "paths": 28,
+      "time_s": 1.51
+    },
+    {
+      "check": "check_blockBatch",
+      "result": "PASS",
+      "paths": 510,
+      "time_s": 30.42
+    },
+    {
+      "check": "check_burnFromHold",
+      "result": "PASS",
+      "paths": 105,
+      "time_s": 3.38
+    },
+    {
+      "check": "check_liftRestriction",
+      "result": "PASS",
+      "paths": 199,
+      "time_s": 11.69
+    },
+    {
+      "check": "check_mint",
+      "result": "PASS",
+      "paths": 36,
+      "time_s": 2.21
+    },
+    {
+      "check": "check_mintOnlyMinter",
+      "result": "PASS",
+      "paths": 3,
+      "time_s": 0.01
+    },
+    {
+      "check": "check_onlyAuthority",
+      "result": "PASS",
+      "paths": 16,
+      "time_s": 0.05
+    },
+    {
+      "check": "check_placeHold",
+      "result": "PASS",
+      "paths": 93,
+      "time_s": 2.69
+    },
+    {
+      "check": "check_placeRestriction",
+      "result": "PASS",
+      "paths": 201,
+      "time_s": 8.14
+    },
+    {
+      "check": "check_releaseHold",
+      "result": "PASS",
+      "paths": 46,
+      "time_s": 1.81
+    },
+    {
+      "check": "check_seize",
+      "result": "PASS",
+      "paths": 1156,
+      "time_s": 40.91
+    },
+    {
+      "check": "check_setCustody",
+      "result": "PASS",
+      "paths": 12,
+      "time_s": 0.24
+    },
+    {
+      "check": "check_setStatus",
+      "result": "PASS",
+      "paths": 178,
+      "time_s": 10.1
+    },
+    {
+      "check": "check_transfer",
+      "result": "PASS",
+      "paths": 273,
+      "time_s": 6.78
+    },
+    {
+      "check": "check_transferFrom",
+      "result": "PASS",
+      "paths": 2114,
+      "time_s": 72.39
+    },
+    {
+      "check": "check_unblockSanctions",
+      "result": "PASS",
+      "paths": 69,
+      "time_s": 5.9
+    }
+  ]
+}
