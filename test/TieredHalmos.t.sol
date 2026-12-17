@@ -235,7 +235,7 @@ contract TieredProofs is SymTest, Test {
         s0 = t.totalSupply();
         q0 = _holdSnap(id2);
         qe0 = a.eta(qid);
-        n0 = a.nonce();
+        n0 = a.fastNonce();
         mmax0 = t.mintingMaxLimitOf(o);
         bmax0 = t.burningMaxLimitOf(o);
         cust0 = t.isCustody(o);
@@ -260,7 +260,7 @@ contract TieredProofs is SymTest, Test {
         assert(t.totalSupply() == s0);
         if (q0 >> 96 != 0) assert(_holdSnap(id2) == q0); // existing holds untouched
         assert(a.eta(qid) == qe0); // nothing queued or dequeued
-        assert(a.nonce() == n0 + 1);
+        assert(a.fastNonce() == n0 + 1);
         assert(k >= _mR());
         assert(_distinctRoles(k) >= rq0); // the approvers cover at least rolesR roles
         (uint256 rb,) = _budgets();
@@ -324,14 +324,14 @@ contract TieredProofs is SymTest, Test {
         vm.assume(k >= 1 && k <= 3);
         vm.warp(ts);
         bytes memory data = abi.encodePacked(w);
-        n0 = a.nonce();
+        n0 = a.slowNonce();
         bytes32 id = a.digest(address(sink), data, ev, n0, deadline);
         (bool ok,) = address(a).call(abi.encodeCall(TieredAuthority.queue, (address(sink), data, ev, deadline, _sigs(k))));
         if (!ok) return;
         assert(k >= _mI());
         assert(_distinctRoles(k) >= _rolesI()); // the approvers cover at least rolesI roles
         assert(a.eta(id) == ts + _delay());
-        assert(a.nonce() == n0 + 1);
+        assert(a.slowNonce() == n0 + 1);
     }
 
     // ============================================================ T4: execution window, once
@@ -339,7 +339,8 @@ contract TieredProofs is SymTest, Test {
         bytes memory data = abi.encodePacked(w);
         bytes32 id = a.digest(address(sink), data, ev, n, deadline);
         e0 = a.eta(id);
-        n0 = a.nonce();
+        n0 = a.fastNonce();
+        uint256 sn0 = a.slowNonce();
         vm.warp(ts);
         (bool ok,) =
             address(a).call(abi.encodeCall(TieredAuthority.executeQueued, (address(sink), data, ev, n, deadline)));
@@ -347,7 +348,7 @@ contract TieredProofs is SymTest, Test {
         assert(e0 != 0);
         assert(ts >= e0 && ts <= e0 + a.GRACE());
         assert(a.eta(id) == 0); // consumed: cannot execute twice
-        assert(a.nonce() == n0);
+        assert(a.fastNonce() == n0 && a.slowNonce() == sn0); // execution consumes neither nonce
     }
 
     // ============================================================ T5: cancellation is final

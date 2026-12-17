@@ -26,6 +26,7 @@ contract ComplianceAuthority {
     error BadSignatureLength();
     error SignersNotAscending();
     error NotSigner(address recovered);
+    error ZeroTarget();
     error CallFailed(bytes reason);
 
     constructor(address[] memory signers, uint256 m) {
@@ -60,6 +61,7 @@ contract ComplianceAuthority {
         external
         returns (bytes memory ret)
     {
+        if (target == address(0)) revert ZeroTarget(); // a call to address 0 would silently succeed
         if (block.timestamp > deadline) revert Expired();
         uint256 m = threshold;
         if (sigs.length != m * 65) revert BadSignatureLength();

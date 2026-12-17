@@ -62,7 +62,6 @@ contract TieredAuthority {
     uint256 public constant MIN_DELAY = 1 hours;
     uint256 public constant MAX_ROLES = 8;
 
-    uint8 internal constant ACTIVE = 0;
     uint8 internal constant BLOCKED = 2;
 
     // ------------------------------------------------------------------ types
@@ -100,7 +99,10 @@ contract TieredAuthority {
     address public token;
     Policy public policy;
     Usage public usage;
-    uint256 public nonce;
+    // Split nonces, packed into ONE slot: fast-tier spending can never invalidate a signed
+    // slow-tier recovery proposal, and vice versa (R2-4).
+    uint128 public fastNonce;
+    uint128 public slowNonce;
 
     mapping(address => Signer) public signers;
     uint256 public signerCount;
@@ -144,6 +146,7 @@ contract TieredAuthority {
     error AlreadyBound();
     error NotDeployer();
     error WrongToken();
+    error ZeroTarget();
     error CallFailed(bytes reason);
 
     modifier onlySelf() {
@@ -246,9 +249,9 @@ contract TieredAuthority {
     {
         if (block.timestamp > deadline) revert Expired();
         Policy memory p = policy;
-        uint256 n = nonce;
+        uint128 n = fastNonce;
         bytes32 id = fastDigest(target, data, evidenceHash, n, deadline);
-        nonce = n + 1;
+        fastNonce = n + 1; // checked: reverts on uint128 exhaustion instead of wrapping
         address[] memory who = _quorum(id, sigs, p.mR, p.rolesR);
 
         uint256 weight = restrictiveWeight(target, data);
@@ -298,9 +301,9 @@ contract TieredAuthority {
     {
         if (block.timestamp > deadline) revert Expired();
         Policy memory p = policy;
-        uint256 n = nonce;
+        uint128 n = slowNonce;
         id = digest(target, data, evidenceHash, n, deadline);
-        nonce = n + 1;
+        slowNonce = n + 1; // checked: reverts on uint128 exhaustion instead of wrapping
         address[] memory who = _quorum(id, sigs, p.mI, p.rolesI);
         uint256 when = block.timestamp + p.delay;
         eta[id] = when;
@@ -491,6 +494,7 @@ contract TieredAuthority {
     }
 
     function _call(address target, bytes calldata data) internal returns (bytes memory ret) {
+        if (target == address(0)) revert ZeroTarget(); // a call to address 0 would silently succeed
         bool ok;
         (ok, ret) = target.call(data);
         if (!ok) revert CallFailed(ret);

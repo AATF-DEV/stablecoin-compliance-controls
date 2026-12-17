@@ -84,7 +84,7 @@ contract Ingest is Test {
             assertEq(vm.parseJsonBytes32(m, string.concat(b, ".evidenceHash")), e);
             string memory tier = vm.parseJsonString(m, string.concat(b, ".tier"));
             uint256 dl = block.timestamp + 1 hours;
-            uint256 n = a.nonce();
+            uint256 n = keccak256(bytes(tier)) == keccak256("fast") ? a.fastNonce() : a.slowNonce();
             uint256 before = t.logCount();
             if (keccak256(bytes(tier)) == keccak256("fast")) {
                 bytes memory sigs = _sigs(a.fastDigest(address(t), data, e, n, dl), 2);
@@ -119,7 +119,7 @@ contract Ingest is Test {
         bytes32 e = bytes32(uint256(1));
         bytes memory data = abi.encodeCall(EnforcedToken.blockBatch, (w, e));
         uint256 dl = block.timestamp + 1 hours;
-        bytes memory sg = _sigs(a.fastDigest(address(t), data, e, a.nonce(), dl), 2);
+        bytes memory sg = _sigs(a.fastDigest(address(t), data, e, a.fastNonce(), dl), 2);
         a.execute(address(t), data, e, dl, sg);
         uint256 cold = _txGas(vm.lastCallGas());
         uint256 g1 = _apply("data/ingest/v1/manifest.json");

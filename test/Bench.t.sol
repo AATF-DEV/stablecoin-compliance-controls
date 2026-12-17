@@ -432,7 +432,7 @@ contract Bench is Test {
         returns (bytes memory)
     {
         uint256 dl = block.timestamp + 1 hours;
-        bytes32 d = a.fastDigest(tgt, data, EV, a.nonce(), dl);
+        bytes32 d = a.fastDigest(tgt, data, EV, a.fastNonce(), dl);
         return abi.encodeCall(TieredAuthority.execute, (tgt, data, EV, dl, _sortedSigs(d, keys)));
     }
 
@@ -441,7 +441,7 @@ contract Bench is Test {
         view
         returns (bytes memory cd, uint256 n, uint256 dl)
     {
-        n = a.nonce();
+        n = a.slowNonce();
         dl = block.timestamp + 1 hours;
         bytes32 d = a.digest(tgt, data, EV, n, dl);
         cd = abi.encodeCall(TieredAuthority.queue, (tgt, data, EV, dl, _sortedSigs(d, keys)));

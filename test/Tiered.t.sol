@@ -95,14 +95,14 @@ contract Tiered is Test {
 
     function _fastTo(address target, bytes memory data, uint256[] memory keys) internal returns (bytes memory) {
         uint256 dl = block.timestamp + 1 hours;
-        bytes32 d = a.fastDigest(target, data, EV, a.nonce(), dl);
+        bytes32 d = a.fastDigest(target, data, EV, a.fastNonce(), dl);
         return a.execute(target, data, EV, dl, _sign(d, keys));
     }
 
     /// Expect the fast tier to reject: sign first, so expectRevert applies to execute() itself.
     function _fastReverts(address target, bytes memory data, uint256[] memory keys, bytes memory err) internal {
         uint256 dl = block.timestamp + 1 hours;
-        bytes memory sigs = _sign(a.fastDigest(target, data, EV, a.nonce(), dl), keys);
+        bytes memory sigs = _sign(a.fastDigest(target, data, EV, a.fastNonce(), dl), keys);
         if (err.length == 0) vm.expectRevert();
         else vm.expectRevert(err);
         a.execute(target, data, EV, dl, sigs);
@@ -127,7 +127,7 @@ contract Tiered is Test {
     function _queue(address target, bytes memory data, uint256[] memory keys) internal returns (Q memory q) {
         q.target = target;
         q.data = data;
-        q.n = a.nonce();
+        q.n = a.slowNonce();
         q.dl = block.timestamp + 1 hours;
         bytes32 d = a.digest(target, data, EV, q.n, q.dl);
         q.id = a.queue(target, data, EV, q.dl, _sign(d, keys));
@@ -171,7 +171,7 @@ contract Tiered is Test {
     function test_fastEmitsApprovers() public {
         bytes memory data = _status(alice, 1);
         uint256 dl = block.timestamp + 1;
-        bytes32 d = a.fastDigest(address(t), data, EV, a.nonce(), dl);
+        bytes32 d = a.fastDigest(address(t), data, EV, a.fastNonce(), dl);
         address[] memory who = new address[](2);
         (who[0], who[1]) = (vm.addr(spk[0]), vm.addr(spk[3]));
         if (who[1] < who[0]) (who[0], who[1]) = (who[1], who[0]);
@@ -193,7 +193,7 @@ contract Tiered is Test {
         ];
         for (uint256 i; i < bad.length; ++i) {
             uint256 dl = block.timestamp + 1;
-            bytes32 d = a.fastDigest(address(t), bad[i], EV, a.nonce(), dl);
+            bytes32 d = a.fastDigest(address(t), bad[i], EV, a.fastNonce(), dl);
             bytes memory sigs = _sign(d, _s(0, 1, 3)); // even a slow-tier quorum cannot use the fast tier
             vm.expectRevert(TieredAuthority.NotRestrictive.selector);
             a.execute(address(t), bad[i], EV, dl, sigs);
@@ -237,14 +237,14 @@ contract Tiered is Test {
     function test_fastRejectsReplayAndDuplicates() public {
         bytes memory data = _status(alice, 1);
         uint256 dl = block.timestamp + 1;
-        bytes32 d = a.fastDigest(address(t), data, EV, a.nonce(), dl);
+        bytes32 d = a.fastDigest(address(t), data, EV, a.fastNonce(), dl);
         bytes memory sigs = _sign(d, _s(0, 1));
         a.execute(address(t), data, EV, dl, sigs);
         vm.expectRevert();
         a.execute(address(t), data, EV, dl, sigs);
 
         bytes memory bobData = _status(bob, 1); // build before expectRevert: _status now reads the token
-        bytes32 d2 = a.fastDigest(address(t), bobData, EV, a.nonce(), dl);
+        bytes32 d2 = a.fastDigest(address(t), bobData, EV, a.fastNonce(), dl);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(spk[0], d2);
         bytes memory dup = bytes.concat(abi.encodePacked(r, s, v), abi.encodePacked(r, s, v));
         vm.expectRevert(TieredAuthority.SignersNotAscending.selector);
@@ -254,7 +254,7 @@ contract Tiered is Test {
     function test_deadline() public {
         bytes memory data = _status(alice, 1);
         uint256 dl = block.timestamp - 1;
-        bytes32 d = a.fastDigest(address(t), data, EV, a.nonce(), dl);
+        bytes32 d = a.fastDigest(address(t), data, EV, a.fastNonce(), dl);
         bytes memory sigs = _sign(d, _s(0, 1));
         vm.expectRevert(TieredAuthority.Expired.selector);
         a.execute(address(t), data, EV, dl, sigs);
@@ -264,7 +264,7 @@ contract Tiered is Test {
     function test_slowNeedsHigherQuorumAndTwoRoles() public {
         bytes memory data = _status(alice, 0);
         uint256 dl = block.timestamp + 1;
-        bytes32 d = a.digest(address(t), data, EV, a.nonce(), dl);
+        bytes32 d = a.digest(address(t), data, EV, a.slowNonce(), dl);
         bytes memory two = _sign(d, _s(0, 3));
         vm.expectRevert(TieredAuthority.BadSignatureLength.selector);
         a.queue(address(t), data, EV, dl, two);
@@ -531,18 +531,20 @@ contract Tiered is Test {
     }
 
     /// A fast-tier approval cannot be routed into the slow tier (delaying the action and consuming
-    /// the nonce), and a slow-tier approval cannot be executed immediately.
+    /// the slow nonce), and a slow-tier approval cannot be executed immediately.
     function test_signaturesBoundToTier() public {
         bytes memory data = _status(alice, 1);
         uint256 dl = block.timestamp + 1 hours;
-        uint256 n = a.nonce();
-        bytes memory fastSigs = _sign(a.fastDigest(address(t), data, EV, n, dl), _s(0, 1, 3));
+        uint256 fn = a.fastNonce();
+        uint256 sn = a.slowNonce();
+        bytes memory fastSigs = _sign(a.fastDigest(address(t), data, EV, fn, dl), _s(0, 1, 3));
         vm.expectRevert();
         a.queue(address(t), data, EV, dl, fastSigs);
-        bytes memory slowSigs = _sign(a.digest(address(t), data, EV, n, dl), _s(0, 1, 3));
+        bytes memory slowSigs = _sign(a.digest(address(t), data, EV, sn, dl), _s(0, 1, 3));
         vm.expectRevert();
         a.execute(address(t), data, EV, dl, slowSigs);
-        assertEq(a.nonce(), n);
+        assertEq(a.fastNonce(), fn); // rejected attempts consume neither nonce
+        assertEq(a.slowNonce(), sn);
         a.execute(address(t), data, EV, dl, fastSigs);
         assertEq(t.statusOf(alice), 1);
     }
@@ -550,10 +552,10 @@ contract Tiered is Test {
     function test_signatureNotValidAfterChainIdChange() public {
         bytes memory data = _status(alice, 1);
         uint256 dl = block.timestamp + 1;
-        bytes32 d = a.fastDigest(address(t), data, EV, a.nonce(), dl);
+        bytes32 d = a.fastDigest(address(t), data, EV, a.fastNonce(), dl);
         bytes memory sigs = _sign(d, _s(0, 1));
         vm.chainId(block.chainid + 1); // e.g. the other side of a fork
-        assertTrue(a.fastDigest(address(t), data, EV, a.nonce(), dl) != d);
+        assertTrue(a.fastDigest(address(t), data, EV, a.fastNonce(), dl) != d);
         vm.expectRevert();
         a.execute(address(t), data, EV, dl, sigs);
     }

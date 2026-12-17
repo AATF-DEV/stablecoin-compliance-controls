@@ -115,7 +115,7 @@ contract Bridge is Test {
     function _fastSigs(Net memory c, bytes memory data) internal returns (bytes memory sigs, uint256 dl) {
         _on(c);
         dl = block.timestamp + 1 hours;
-        sigs = _sign(c.a.fastDigest(address(c.t), data, EV, c.a.nonce(), dl), _fastKeys());
+        sigs = _sign(c.a.fastDigest(address(c.t), data, EV, c.a.fastNonce(), dl), _fastKeys());
     }
 
     function _fast(Net memory c, bytes memory data) internal {
@@ -125,7 +125,7 @@ contract Bridge is Test {
 
     function _slow(Net memory c, bytes memory data) internal {
         _on(c);
-        uint256 n = c.a.nonce();
+        uint256 n = c.a.slowNonce();
         uint256 dl = block.timestamp + 1 hours;
         c.a.queue(address(c.t), data, EV, dl, _sign(c.a.digest(address(c.t), data, EV, n, dl), _slowKeys()));
         vm.warp(block.timestamp + DELAY);
@@ -348,7 +348,7 @@ contract Bridge is Test {
     function test_queuedActionNotReplayableAcrossChains() public {
         _on(cx);
         bytes memory unblock = _status(alice, 0);
-        uint256 n = cx.a.nonce();
+        uint256 n = cx.a.slowNonce();
         uint256 dl = block.timestamp + 1 hours;
         bytes memory sigs = _sign(cx.a.digest(address(cx.t), unblock, EV, n, dl), _slowKeys());
         cx.a.queue(address(cx.t), unblock, EV, dl, sigs);
