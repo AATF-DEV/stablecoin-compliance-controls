@@ -95,7 +95,7 @@ contract Handler is Test {
         if (holdIds.length == 0) return;
         bytes32 id = holdIds[i % holdIds.length];
         (address a, uint96 amt) = t.holds(id);
-        if (a == address(0)) return;
+        if (a == address(0) || amt == 0) return; // absent or retired tombstone
         t.releaseHold(id, EV);
         ghostHeld[a] -= amt;
         _logged(3, keccak256(abi.encode(id)));
@@ -105,7 +105,7 @@ contract Handler is Test {
         if (holdIds.length == 0) return;
         bytes32 id = holdIds[i % holdIds.length];
         (address a, uint96 h) = t.holds(id);
-        if (a == address(0)) return;
+        if (a == address(0) || h == 0) return; // absent or retired tombstone
         amt = uint96(bound(amt, 1, h));
         address dest = _actor(ds);
         if (t.statusOf(dest) == 2) return;
@@ -120,7 +120,7 @@ contract Handler is Test {
         if (holdIds.length == 0) return;
         bytes32 id = holdIds[i % holdIds.length];
         (address a, uint96 h) = t.holds(id);
-        if (a == address(0)) return;
+        if (a == address(0) || h == 0) return; // absent or retired tombstone
         amt = uint96(bound(amt, 1, h));
         uint256 heldBefore = t.heldOf(a);
         t.burnFromHold(id, amt, EV);

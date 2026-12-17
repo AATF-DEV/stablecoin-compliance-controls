@@ -7,8 +7,10 @@ pragma solidity 0.8.28;
 ///     aggregate held amount (uint120) and status (uint8). A transfer therefore
 ///     reads the compliance state of sender and recipient "for free" with the
 ///     balance slots it must touch anyway (CO-1, CO-2).
-///   * Holds are individually identified records (CO-4). SEIZE and BURN can only
-///     debit an existing active hold (CO-3, two-phase irreversibility).
+///   * Holds are individually identified, lifetime-unique records (CO-4). A retired hold leaves a
+///     permanent tombstone (its `account` is never cleared), so its id can never be rebound to a
+///     replacement hold and a stale queued action can never hit a different account's value.
+///     SEIZE and BURN can only debit an existing active hold (CO-3, two-phase irreversibility).
 ///   * Every compliance mutation extends a hash-chained log head (CO-6).
 ///   * SEIZE can only credit a designated custody account. The custody list is fixed at deployment
 ///     and changed only by `authority` (each change logged), so an irreversible seizure cannot
@@ -66,6 +68,7 @@ contract EnforcedToken {
     error NotAuthority();
     error NotMinter();
     error HoldExists();
+    error ZeroAmount();
     error UnknownHold();
     error HoldExceedsSpendable();
     error ExceedsHold();
@@ -178,6 +181,8 @@ contract EnforcedToken {
     function placeHold(bytes32 id, address a, uint96 amt, bytes32 evidenceHash) external onlyAuthority {
         // address 0 marks an absent hold record, so a hold on it could never be released or seized
         if (a == address(0)) revert ZeroAccount();
+        if (amt == 0) revert ZeroAmount();
+        // a non-zero account is permanent (tombstone), so an id is never reused, even after retirement
         if (holds[id].account != address(0)) revert HoldExists();
         Account storage x = _acct[a];
         if (uint256(x.held) + amt > x.balance) revert HoldExceedsSpendable();
@@ -190,8 +195,9 @@ contract EnforcedToken {
     function releaseHold(bytes32 id, bytes32 evidenceHash) external onlyAuthority {
         Hold memory h = holds[id];
         if (h.account == address(0)) revert UnknownHold();
+        if (h.amount == 0) revert UnknownHold(); // retired tombstone: nothing left to release
         _acct[h.account].held -= uint120(h.amount);
-        delete holds[id];
+        holds[id].amount = 0; // keep h.account as a permanent tombstone: the id can never be reused
         _log(A_RELEASE, keccak256(abi.encode(id)), evidenceHash);
     }
 
@@ -230,11 +236,11 @@ contract EnforcedToken {
         Hold storage h = holds[id];
         a = h.account;
         if (a == address(0)) revert UnknownHold();
+        if (h.amount == 0) revert UnknownHold(); // retired tombstone: nothing left to debit
         if (amt > h.amount) revert ExceedsHold();
         unchecked {
-            h.amount -= amt;
+            h.amount -= amt; // at 0 the record stays as a tombstone (account non-zero, amount 0)
         }
-        if (h.amount == 0) delete holds[id];
         Account storage x = _acct[a];
         x.held -= uint120(amt);
         x.balance -= uint128(amt);
