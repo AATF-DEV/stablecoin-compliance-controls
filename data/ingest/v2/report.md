@@ -18,16 +18,16 @@
 
 ## Actions
 
-Max 646 addresses per batch (cap 2^24, margin 10%, model {'variant': 'packed_unfunded', 'perAddress': 23120, 'fixed': 62925}).
+Max 633 addresses per batch (cap 2^24, margin 10%, model {'variant': 'packed_unfunded', 'perAddress': 23589, 'fixed': 62916}).
 
 | # | Tier | Function | Addresses | Est. tx gas |
 |---:|---|---|---:|---:|
-| 0 | fast | `blockBatch(address[],bytes32)` | 300 | 7098925 |
-| 1 | slow | `setStatus(address,uint8,bytes32)` | 1 | n/a |
-| 2 | slow | `setStatus(address,uint8,bytes32)` | 1 | n/a |
-| 3 | slow | `setStatus(address,uint8,bytes32)` | 1 | n/a |
-| 4 | slow | `setStatus(address,uint8,bytes32)` | 1 | n/a |
-| 5 | slow | `setStatus(address,uint8,bytes32)` | 1 | n/a |
+| 0 | fast | `blockBatch(address[],bytes32)` | 300 | 7239616 |
+| 1 | slow | `unblockSanctions(address,uint24,bytes32)` | 1 | n/a |
+| 2 | slow | `unblockSanctions(address,uint24,bytes32)` | 1 | n/a |
+| 3 | slow | `unblockSanctions(address,uint24,bytes32)` | 1 | n/a |
+| 4 | slow | `unblockSanctions(address,uint24,bytes32)` | 1 | n/a |
+| 5 | slow | `unblockSanctions(address,uint24,bytes32)` | 1 | n/a |
 
 ## Additions
 
@@ -332,7 +332,7 @@ Max 646 addresses per batch (cap 2^24, margin 10%, model {'variant': 'packed_unf
 - `0xffc3D8d6C6720B1FC2b2960fA9Ee99Ab618552c9`
 - `0xFfF9DB4D664F7935Be703947D79eF1ec0004B205`
 
-## Removals (slow tier; check each against open cases before signing)
+## Removals (slow tier; check each against open cases and bind the current statusVersionOf as expectedVersion before signing)
 
 - `0x2aB0560f5e1e00c1cDc889Bfa2BB6dDc3C2eb274`
 - `0x632C9D5C0541cD01afA70AF50c76D5ABb2e5E7cf`

@@ -378,4 +378,46 @@ contract Bridge is Test {
         cy.bridge.send(alice, 1, X); // and it cannot hop back or onward
         assertEq(cy.t.balanceOf(alice), 1_000e6);
     }
+
+    // ================================================================== unavailable-chain containment (R2-5)
+    /// Chain Y is unreachable (RPC/relayer outage), so no containment action can be applied there.
+    /// The issuer contains the incident from the reachable source chain X alone: a fast-tier
+    /// setLimits(..., 0, 0) on X immediately halts all further migration, without Y's cooperation.
+    /// Value already in flight stays bounded by Y's own pre-incident minting limit once Y recovers.
+    function test_unavailableDestinationContainedBySourceShutdown() public {
+        _bridge(cx, cy, alice, 1_000e6); // some value already moved while both chains were reachable
+        _on(cx);
+        uint256 supplyX = cx.t.totalSupply();
+        uint256 aliceX = cx.t.balanceOf(alice);
+
+        // Y goes unreachable: from here until recovery nothing executes on Y. Containment is
+        // decided on X only, through the fast tier — no delay and no destination-chain action.
+        _fast(cx, abi.encodeCall(BridgedEnforcedToken.setLimits, (address(cx.bridge), 0, 0, 0, EV)));
+        _on(cx);
+        assertEq(cx.t.mintingMaxLimitOf(address(cx.bridge)), 0);
+        assertEq(cx.t.burningMaxLimitOf(address(cx.bridge)), 0);
+
+        // further migration out of X is halted while Y is down ...
+        vm.prank(alice);
+        vm.expectRevert(BridgedEnforcedToken.NotBridge.selector);
+        cx.bridge.send(alice, 1e6, Y);
+        // ... and a compromised relayer cannot mint on X either (both directions shut)
+        vm.prank(relayer);
+        vm.expectRevert(EnforcedToken.NotMinter.selector);
+        cx.bridge.deliver(alice, 1);
+        assertEq(cx.t.totalSupply(), supplyX); // nothing else left X
+        assertEq(cx.t.balanceOf(alice), aliceX);
+
+        // Y received no containment action while down; when it recovers, the in-flight backlog is
+        // still bounded by Y's own pre-incident minting limit (defense in depth, not propagation).
+        vm.warp(block.timestamp + 1 days);
+        _on(cy);
+        assertEq(cy.t.mintingMaxLimitOf(address(cy.bridge)), LIMIT); // untouched while unreachable
+        assertEq(cy.t.statusOf(alice), 0);
+        vm.prank(relayer);
+        cy.bridge.deliver(alice, LIMIT);
+        vm.prank(relayer);
+        vm.expectRevert(BridgedEnforcedToken.LimitExceeded.selector);
+        cy.bridge.deliver(alice, 1);
+    }
 }

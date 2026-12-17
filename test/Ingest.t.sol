@@ -95,6 +95,23 @@ contract Ingest is Test {
                 assertLt(g, TX_CAP);
                 if (g > maxGas) maxGas = g;
             } else {
+                // Delisting calldata carries a placeholder expectedVersion (0) so the manifest stays
+                // reproducible offline. Executing it as-is must fail closed; the signer binds the
+                // account's current statusVersion at signing time (scripts/sanctions_ingest.py).
+                string memory fn = vm.parseJsonString(m, string.concat(b, ".function"));
+                if (keccak256(bytes(fn)) == keccak256("unblockSanctions(address,uint24,bytes32)")) {
+                    bytes memory phSigs = _sigs(a.digest(address(t), data, e, n, dl), 3);
+                    a.queue(address(t), data, e, dl, phSigs);
+                    vm.warp(block.timestamp + 1 days);
+                    vm.expectRevert(abi.encodeWithSelector(
+                        TieredAuthority.CallFailed.selector, abi.encodeWithSelector(EnforcedToken.StaleVersion.selector)
+                    ));
+                    a.executeQueued(address(t), data, e, n, dl);
+                    address who = vm.parseJsonAddressArray(m, string.concat(b, ".addresses"))[0];
+                    data = abi.encodeCall(EnforcedToken.unblockSanctions, (who, t.statusVersionOf(who), e));
+                    n = a.slowNonce();
+                    dl = block.timestamp + 1 hours;
+                }
                 bytes memory sigs = _sigs(a.digest(address(t), data, e, n, dl), 3);
                 a.queue(address(t), data, e, dl, sigs);
                 vm.warp(block.timestamp + 1 days);

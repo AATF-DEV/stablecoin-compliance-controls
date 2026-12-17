@@ -18,12 +18,12 @@
 
 ## Actions
 
-Max 646 addresses per batch (cap 2^24, margin 10%, model {'variant': 'packed_unfunded', 'perAddress': 23120, 'fixed': 62925}).
+Max 633 addresses per batch (cap 2^24, margin 10%, model {'variant': 'packed_unfunded', 'perAddress': 23589, 'fixed': 62916}).
 
 | # | Tier | Function | Addresses | Est. tx gas |
 |---:|---|---|---:|---:|
-| 0 | fast | `blockBatch(address[],bytes32)` | 646 | 15098445 |
-| 1 | fast | `blockBatch(address[],bytes32)` | 354 | 8347405 |
+| 0 | fast | `blockBatch(address[],bytes32)` | 633 | 15094753 |
+| 1 | fast | `blockBatch(address[],bytes32)` | 367 | 8820079 |
 
 ## Additions
 
@@ -1028,7 +1028,7 @@ Max 646 addresses per batch (cap 2^24, margin 10%, model {'variant': 'packed_unf
 - `0xfff81DAbd33d344B855ae76dfCfD6EBF44Ea1137`
 - `0xfFFbc66cC2D9f83d18d4a93849eEb1D6CbF088B2`
 
-## Removals (slow tier; check each against open cases before signing)
+## Removals (slow tier; check each against open cases and bind the current statusVersionOf as expectedVersion before signing)
 
 - none
 

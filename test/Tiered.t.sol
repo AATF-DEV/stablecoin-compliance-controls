@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {EnforcedToken} from "../src/EnforcedToken.sol";
+import {BridgedEnforcedToken} from "../src/BridgedEnforcedToken.sol";
 import {TieredAuthority} from "../src/TieredAuthority.sol";
 
 /// Unit tests for the asymmetric (tiered) compliance authority of Section 5.5.
@@ -40,26 +41,29 @@ contract Tiered is Test {
 
     function setUp() public {
         vm.warp(1_800_000_000);
-        address[] memory s = new address[](5);
-        uint8[] memory roles = new uint8[](5);
-        bytes32[] memory att = new bytes32[](5);
-        for (uint256 i; i < 5; ++i) {
-            spk[i] = 0x5000 + i;
-            s[i] = vm.addr(spk[i]);
-            roles[i] = i < 3 ? 0 : uint8(i - 2);
-            att[i] = keccak256(abi.encode("hsm-attestation", i));
-        }
-        address[] memory g = new address[](3);
-        for (uint256 i; i < 3; ++i) {
-            gpk[i] = 0x6000 + i;
-            g[i] = vm.addr(gpk[i]);
-        }
-        a = new TieredAuthority(s, roles, att, g, _policy());
+        for (uint256 i; i < 5; ++i) spk[i] = 0x5000 + i;
+        for (uint256 i; i < 3; ++i) gpk[i] = 0x6000 + i;
+        a = _newAuthority();
         t = new EnforcedToken(address(a), _custodians());
         a.bindToken(address(t));
         t.mint(alice, 10_000_000e6);
         t.mint(bob, 1e6);
         t.mint(custody, 1);
+    }
+
+    /// A fresh authority with the same signer/guardian key sets (for multi-token regression tests).
+    function _newAuthority() internal returns (TieredAuthority au) {
+        address[] memory s = new address[](5);
+        uint8[] memory roles = new uint8[](5);
+        bytes32[] memory att = new bytes32[](5);
+        for (uint256 i; i < 5; ++i) {
+            s[i] = vm.addr(spk[i]);
+            roles[i] = i < 3 ? 0 : uint8(i - 2);
+            att[i] = keccak256(abi.encode("hsm-attestation", i));
+        }
+        address[] memory g = new address[](3);
+        for (uint256 i; i < 3; ++i) g[i] = vm.addr(gpk[i]);
+        au = new TieredAuthority(s, roles, att, g, _policy());
     }
 
     // ------------------------------------------------------------------ helpers
@@ -558,5 +562,234 @@ contract Tiered is Test {
         assertTrue(a.fastDigest(address(t), data, EV, a.fastNonce(), dl) != d);
         vm.expectRevert();
         a.execute(address(t), data, EV, dl, sigs);
+    }
+
+    // ================================================================== sequence-level regressions
+    // Deterministic reproductions of the Reviewer 2 failure modes (R2-1, R2-2, R2-4), written as
+    // the exact pre-fix exploit sequences and asserting they now fail closed on the patched code.
+
+    /// R2-1: a hold id is lifetime-unique. After release, full seize or full burn the record stays
+    /// as a tombstone and the id can never be rebound — on any account. Zero-amount holds are refused.
+    function test_holdIdCannotBeReusedAfterReleaseOrSeize() public {
+        bytes32 h = keccak256("order-reuse");
+        _fast(abi.encodeCall(EnforcedToken.placeHold, (h, alice, 1e6, EV)), _s(0, 1));
+        _slow(address(t), abi.encodeCall(EnforcedToken.releaseHold, (h, EV)));
+        (address ta, uint96 tv) = t.holds(h);
+        assertEq(ta, alice); // permanent tombstone, not a deleted record
+        assertEq(tv, 0);
+        _fastReverts(address(t), abi.encodeCall(EnforcedToken.placeHold, (h, bob, 1e6, EV)), _s(0, 1),
+            _wrapped(EnforcedToken.HoldExists.selector));
+
+        bytes32 h2 = keccak256("order-reuse-seize");
+        _fast(abi.encodeCall(EnforcedToken.placeHold, (h2, alice, 1e6, EV)), _s(0, 1));
+        _slow(address(t), abi.encodeCall(EnforcedToken.seize, (h2, 1e6, custody, EV))); // full seize
+        (ta, tv) = t.holds(h2);
+        assertEq(ta, alice);
+        assertEq(tv, 0);
+        _fastReverts(address(t), abi.encodeCall(EnforcedToken.placeHold, (h2, bob, 1e6, EV)), _s(0, 1),
+            _wrapped(EnforcedToken.HoldExists.selector));
+
+        bytes32 h3 = keccak256("order-reuse-burn");
+        _fast(abi.encodeCall(EnforcedToken.placeHold, (h3, alice, 1e6, EV)), _s(0, 1));
+        _slow(address(t), abi.encodeCall(EnforcedToken.burnFromHold, (h3, 1e6, EV))); // full burn
+        (ta, tv) = t.holds(h3);
+        assertEq(ta, alice);
+        assertEq(tv, 0);
+        _fastReverts(address(t), abi.encodeCall(EnforcedToken.placeHold, (h3, bob, 1e6, EV)), _s(0, 1),
+            _wrapped(EnforcedToken.HoldExists.selector));
+
+        // a retired id cannot be revived even on its original account, and zero amounts are refused
+        _fastReverts(address(t), abi.encodeCall(EnforcedToken.placeHold, (h, alice, 1e6, EV)), _s(0, 1),
+            _wrapped(EnforcedToken.HoldExists.selector));
+        _fastReverts(address(t), abi.encodeCall(EnforcedToken.placeHold, (keccak256("order-zero"), alice, 0, EV)),
+            _s(0, 1), _wrapped(EnforcedToken.ZeroAmount.selector));
+        assertEq(t.heldOf(bob), 0);
+    }
+
+    /// R2-1: the confirmed exploit sequence — a queued seizure outlives its hold's retirement and
+    /// must not reach a replacement hold on another account. The replacement cannot even be created
+    /// (lifetime-unique id), and the stale queued seizure reverts UnknownHold on the tombstone.
+    function test_staleQueuedSeizeCannotHitReplacementHold() public {
+        bytes32 h = keccak256("order-stale");
+        _fast(abi.encodeCall(EnforcedToken.placeHold, (h, alice, 1e6, EV)), _s(0, 1));
+        Q memory qSeize = _queue(address(t), abi.encodeCall(EnforcedToken.seize, (h, 1e6, custody, EV)), _s(0, 1, 3));
+        // the hold is released through its own delayed action while the seizure is still queued
+        _slow(address(t), abi.encodeCall(EnforcedToken.releaseHold, (h, EV)));
+        // pre-fix: the id was free again, so a replacement hold on bob could be placed here
+        _fastReverts(address(t), abi.encodeCall(EnforcedToken.placeHold, (h, bob, 1e6, EV)), _s(0, 1),
+            _wrapped(EnforcedToken.HoldExists.selector));
+        // a fresh hold under a different id on bob is legitimate ...
+        bytes32 h2 = keccak256("order-fresh");
+        _fast(abi.encodeCall(EnforcedToken.placeHold, (h2, bob, 1e6, EV)), _s(0, 1));
+        // ... and the stale queued seizure (still inside its grace period) cannot touch it
+        vm.expectRevert(_wrapped(EnforcedToken.UnknownHold.selector));
+        _run(qSeize);
+        assertEq(t.balanceOf(custody), 1); // nothing was seized
+        assertEq(t.balanceOf(alice), 10_000_000e6); // release restored alice's spendable balance
+        (address ba, uint96 bv) = t.holds(h2);
+        assertEq(ba, bob);
+        assertEq(bv, 1e6); // bob's replacement-value hold is untouched
+        assertEq(t.heldOf(bob), 1e6);
+    }
+
+    /// R2-2 (overlapping orders): case freeze, case block and a sanctions listing coexist on one
+    /// account; lifting one source never clears another, and restriction ids are lifetime-unique.
+    function test_overlappingRestrictionsAndSanctionsStayActive() public {
+        bytes32 r1 = keccak256("case-1");
+        bytes32 r2 = keccak256("case-2");
+        _fast(abi.encodeCall(EnforcedToken.placeRestriction, (r1, alice, 1, EV)), _s(0, 1)); // FROZEN
+        _fast(abi.encodeCall(EnforcedToken.placeRestriction, (r2, alice, 2, EV)), _s(0, 1)); // BLOCKED
+        address[] memory xs = new address[](1);
+        xs[0] = alice;
+        _fast(abi.encodeCall(EnforcedToken.blockBatch, (xs, EV)), _s(0, 1)); // SANCTIONED
+        assertEq(t.freezeCount(alice), 1);
+        assertEq(t.blockCount(alice), 1);
+        assertEq(t.flagsOf(alice), t.SANCTIONED() | t.CASE_BLOCKED() | t.CASE_FROZEN());
+        assertEq(t.statusOf(alice), 2);
+
+        // lift the case block: sanctions and the case freeze remain
+        _slow(address(t), abi.encodeCall(EnforcedToken.liftRestriction, (r2, t.statusVersionOf(alice), EV)));
+        assertEq(t.blockCount(alice), 0);
+        assertEq(t.statusOf(alice), 2); // still fully blocked by the sanctions listing
+        assertEq(t.flagsOf(alice), t.SANCTIONED() | t.CASE_FROZEN());
+
+        // delist sanctions: the case freeze remains (receive-only)
+        _slow(address(t), abi.encodeCall(EnforcedToken.unblockSanctions, (alice, t.statusVersionOf(alice), EV)));
+        assertEq(t.statusOf(alice), 1);
+        assertEq(t.flagsOf(alice), t.CASE_FROZEN());
+        vm.prank(bob);
+        t.transfer(alice, 1); // inbound still allowed under a freeze
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(EnforcedToken.Restricted.selector, alice));
+        t.transfer(bob, 1); // outbound still stopped
+
+        // lift the last case freeze: fully active again
+        _slow(address(t), abi.encodeCall(EnforcedToken.liftRestriction, (r1, t.statusVersionOf(alice), EV)));
+        assertEq(t.freezeCount(alice), 0);
+        assertEq(t.statusOf(alice), 0);
+        assertEq(t.flagsOf(alice), 0);
+
+        // retired restriction ids are tombstones: never reusable, never liftable twice
+        _fastReverts(address(t), abi.encodeCall(EnforcedToken.placeRestriction, (r1, bob, 1, EV)), _s(0, 1),
+            _wrapped(EnforcedToken.RestrictionExists.selector));
+        Q memory qLift =
+            _queue(address(t), abi.encodeCall(EnforcedToken.liftRestriction, (r1, t.statusVersionOf(alice), EV)), _s(0, 1, 3));
+        vm.warp(block.timestamp + DELAY);
+        vm.expectRevert(_wrapped(EnforcedToken.UnknownRestriction.selector));
+        _run(qLift);
+        // delisting an address that is not sanctioned fails closed
+        Q memory qDelist =
+            _queue(address(t), abi.encodeCall(EnforcedToken.unblockSanctions, (alice, t.statusVersionOf(alice), EV)), _s(0, 1, 3));
+        vm.warp(block.timestamp + DELAY);
+        vm.expectRevert(_wrapped(EnforcedToken.NotSanctioned.selector));
+        _run(qDelist);
+    }
+
+    /// R2-2 (successive TOCTOU): a permissive action queued before a newer restriction must not
+    /// clear it when the delay expires. Covers scalar unfreeze, case lift and sanctions delisting.
+    function test_staleUnfreezeCannotClearNewerRestriction() public {
+        // (a) queued scalar unfreeze vs a newer sanctions listing
+        _fast(_status(alice, 1), _s(0, 1)); // version 1
+        bytes memory staleUnfreeze = abi.encodeCall(EnforcedToken.setStatus, (alice, 0, 1, EV));
+        Q memory q = _queue(address(t), staleUnfreeze, _s(0, 1, 3));
+        address[] memory xs = new address[](1);
+        xs[0] = alice;
+        _fast(abi.encodeCall(EnforcedToken.blockBatch, (xs, EV)), _s(0, 1)); // version 2, newer block
+        vm.warp(block.timestamp + DELAY);
+        vm.expectRevert(_wrapped(EnforcedToken.StaleVersion.selector));
+        _run(q);
+        assertEq(t.statusOf(alice), 2); // the newer restriction stands
+
+        // (b) queued case lift vs a newer, second case restriction
+        bytes32 r1 = keccak256("case-b1");
+        bytes32 r2 = keccak256("case-b2");
+        _fast(abi.encodeCall(EnforcedToken.placeRestriction, (r1, bob, 1, EV)), _s(0, 1)); // version 1
+        q = _queue(address(t), abi.encodeCall(EnforcedToken.liftRestriction, (r1, 1, EV)), _s(0, 1, 3));
+        _fast(abi.encodeCall(EnforcedToken.placeRestriction, (r2, bob, 2, EV)), _s(0, 1)); // version 2
+        vm.warp(block.timestamp + DELAY);
+        vm.expectRevert(_wrapped(EnforcedToken.StaleVersion.selector));
+        _run(q);
+        assertEq(t.statusOf(bob), 2);
+        assertEq(t.freezeCount(bob), 1); // r1 is still active
+        // with the fresh version the lift succeeds and only clears its own source
+        _slow(address(t), abi.encodeCall(EnforcedToken.liftRestriction, (r1, t.statusVersionOf(bob), EV)));
+        assertEq(t.statusOf(bob), 2); // r2 still blocks
+        assertEq(t.freezeCount(bob), 0);
+
+        // (c) queued delisting vs a re-affirmed listing during the delay
+        address carol = address(0xCA01);
+        xs[0] = carol;
+        _fast(abi.encodeCall(EnforcedToken.blockBatch, (xs, EV)), _s(0, 1)); // version 1
+        q = _queue(address(t), abi.encodeCall(EnforcedToken.unblockSanctions, (carol, 1, EV)), _s(0, 1, 3));
+        _fast(abi.encodeCall(EnforcedToken.blockBatch, (xs, EV)), _s(0, 1)); // re-listed: version 2
+        vm.warp(block.timestamp + DELAY);
+        vm.expectRevert(_wrapped(EnforcedToken.StaleVersion.selector));
+        _run(q);
+        assertEq(t.statusOf(carol), 2);
+        _slow(address(t), abi.encodeCall(EnforcedToken.unblockSanctions, (carol, t.statusVersionOf(carol), EV)));
+        assertEq(t.statusOf(carol), 0);
+    }
+
+    /// R2-2 (bridge): a stale slow-tier limit raise, queued before an emergency fast-tier shutdown,
+    /// must not reopen the bridge once the delay expires.
+    function test_staleBridgeLimitRaiseCannotReopenShutdownBridge() public {
+        TieredAuthority ba = _newAuthority();
+        BridgedEnforcedToken bt = new BridgedEnforcedToken(address(ba), new address[](0));
+        ba.bindToken(address(bt));
+        (TieredAuthority prevA, EnforcedToken prevT) = (a, t);
+        (a, t) = (ba, bt);
+        address br = address(0xB41D);
+        uint256 L = 1_000_000e6;
+        _slow(address(t), abi.encodeCall(BridgedEnforcedToken.setLimits, (br, L, L, bt.bridgeVersionOf(br), EV)));
+        // a raise reviewed at the current version is queued ...
+        bytes memory raise =
+            abi.encodeCall(BridgedEnforcedToken.setLimits, (br, 2 * L, 2 * L, bt.bridgeVersionOf(br), EV));
+        Q memory q = _queue(address(t), raise, _s(0, 1, 3));
+        // ... then an emergency fast-tier cut shuts the bridge and bumps the version
+        _fast(abi.encodeCall(BridgedEnforcedToken.setLimits, (br, 0, 0, 0, EV)), _s(0, 1));
+        assertEq(bt.mintingMaxLimitOf(br), 0);
+        assertEq(bt.burningMaxLimitOf(br), 0);
+        vm.warp(block.timestamp + DELAY);
+        vm.expectRevert(_wrapped(EnforcedToken.StaleVersion.selector));
+        _run(q);
+        assertEq(bt.mintingMaxLimitOf(br), 0); // still shut: the stale raise failed closed
+        assertEq(bt.burningMaxLimitOf(br), 0);
+        // a fresh raise reviewed at the new version succeeds through the slow tier
+        _slow(address(t), abi.encodeCall(BridgedEnforcedToken.setLimits, (br, L, L, bt.bridgeVersionOf(br), EV)));
+        assertEq(bt.mintingMaxLimitOf(br), L);
+        (a, t) = (prevA, prevT);
+    }
+
+    /// R2-4: adversarial fast-tier nonce consumption must not invalidate a signed but unsubmitted
+    /// slow-tier recovery ceremony. Pre-fix, the shared nonce made every fast action spend the
+    /// recovery proposal's nonce; now the two counters are independent.
+    function test_fastActionsDoNotInvalidateSignedSlowRecovery() public {
+        bytes memory recovery = abi.encodeCall(TieredAuthority.removeSigner, (vm.addr(spk[4])));
+        uint256 sn = a.slowNonce();
+        uint256 dl = block.timestamp + 1 hours;
+        bytes memory sigs = _sign(a.digest(address(a), recovery, EV, sn, dl), _s(0, 1, 3));
+        // the adversary holds only M_r keys and burns fast-tier budget with repeated restrictions
+        for (uint256 i; i < 10; ++i) {
+            _fast(_status(address(uint160(0x9000 + i)), 1), _s(0, 1));
+        }
+        assertEq(a.fastNonce(), 10);
+        assertEq(a.slowNonce(), sn); // slow nonce untouched by fast-tier spending
+        // the pre-signed recovery is still submittable with the original signatures
+        bytes32 id = a.queue(address(a), recovery, EV, dl, sigs);
+        assertEq(a.eta(id), block.timestamp + DELAY);
+        vm.warp(block.timestamp + DELAY);
+        a.executeQueued(address(a), recovery, EV, sn, dl);
+        (bool active,,) = a.signers(vm.addr(spk[4]));
+        assertFalse(active); // key rotation succeeded despite the adversarial scheduling
+    }
+
+    /// Hygiene (T03): a queued action targeting address(0) fails closed at execution instead of
+    /// silently succeeding as a plain EVM call to an empty account.
+    function test_zeroTargetFailsClosed() public {
+        Q memory q = _queue(address(0), _status(alice, 1), _s(0, 1, 3));
+        vm.warp(block.timestamp + DELAY);
+        vm.expectRevert(TieredAuthority.ZeroTarget.selector);
+        _run(q);
+        assertEq(t.statusOf(alice), 0);
     }
 }
